@@ -153,7 +153,7 @@ function main(){
     const totDestrabar=red.reduce((s,r)=>s+(r.aCobrar||0),0);
     let m=`📊 *Resumen cartera & comisiones — semana del ${fechaSemana}*\nCierre en *${cierre.dias} día(s)* (${cierre.txt}) · límite 8%\n`;
     m+=`\n🔴 *En riesgo de congelar (≥8%):*\n`+(red.length?red.map(r=>`• ${r.name} — ${r.pct.toFixed(1)}% · a cobrar *${money(r.aCobrar)}*`).join('\n'):'• nadie 🎉');
-    m+=`\n🟡 *Cerca (5–7%):* `+(yel.length?yel.map(r=>`${r.name} ${r.pct.toFixed(1)}%`).join(' · '):'—');
+    m+=`\n🟡 *Cerca (5–8%):* `+(yel.length?yel.map(r=>`${r.name} ${r.pct.toFixed(1)}%`).join(' · '):'—');
     m+=`\n🟢 *OK (<5%):* `+(grn.length?grn.map(r=>`${r.name} ${r.pct.toFixed(1)}%`).join(' · '):'—');
     m+=`\n━━━\n*Total a destrabar (los 🔴): ${money(totDestrabar)}*`;
     if(revisar.length) m+=`\n⚠️ _Revisar (ventas 90d incompletas en Sales 90D → % no confiable, no se les mandó DM): ${revisar.join(', ')}_`;
