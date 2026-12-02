@@ -7045,7 +7045,7 @@ async function cargarVentasMargenes(){
           all.push({
             region, cliente, comercial,
             factura:g(iDoc), producto:P.prod||'—', item:itemName, cat, size:D.size, qty,
-            kg, cur, amt, usd, year, month, ico:P.ico, iconum:P.iconum, contract, isRW:/^rw/i.test(P.ico),
+            kg, cur, amt, usd, year, month, fecha:d, ico:P.ico, iconum:P.iconum, contract, isRW:/^rw/i.test(P.ico),
             marginFinal, gmcFinal:(gmcFinal==null?0:gmcFinal), marginReal,
             haveCost, overrideApplied,
             costFound:(costKg!=null && costKg>0),
@@ -7082,7 +7082,7 @@ function vmEsc(s){ return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;
 const vmTagCls = cat => cat==='COMMUNITY'?'com':cat==='INNOVATION'?'inn':cat==='RESERVE'?'res':cat==='MICROLOT'?'mic':'';
 
 function vmOnFilter(key,val){ vmF[key]=val; renderVentasMargenes(); }
-function vmSetSort(key){ if(vmSort.key===key) vmSort.dir*=-1; else { vmSort.key=key; vmSort.dir = (key==='cliente'||key==='producto'||key==='region')?1:-1; } renderVentasMargenes(); }
+function vmSetSort(key){ if(vmSort.key===key) vmSort.dir*=-1; else { vmSort.key=key; vmSort.dir = (key==='cliente'||key==='producto'||key==='region'||key==='comercial')?1:-1; } renderVentasMargenes(); }
 function vmSetDrill(k){ vmDrill=k; renderVentasMargenes(); }
 
 // Barra de sub-pestañas
@@ -7598,7 +7598,9 @@ function renderVentasMargenes(){
     + (det.length>CAP?` · mostrando ${CAP} de ${det.length} (ordenadas) · scroll dentro de la tabla`:` · ${det.length} líneas`+(det.length>12?' · scroll dentro de la tabla':''))+'</p>';
   html+='<div class="vm-scroll tall"><table class="vm-tbl"><thead><tr>'
     +`<th onclick="vmSetSort('cliente')">Cliente${sortArrow('cliente')}</th>`
+    +`<th onclick="vmSetSort('comercial')">Comercial${sortArrow('comercial')}</th>`
     +`<th onclick="vmSetSort('factura')">Factura${sortArrow('factura')}</th>`
+    +`<th onclick="vmSetSort('fecha')">Fecha${sortArrow('fecha')}</th>`
     +`<th onclick="vmSetSort('producto')">Producto${sortArrow('producto')}</th>`
     +'<th>Cat.</th>'
     +`<th class="r" onclick="vmSetSort('size')">Tamaño${sortArrow('size')}</th>`
@@ -7610,7 +7612,9 @@ function renderVentasMargenes(){
   detShow.forEach(r=>{
     const mp=r.marginFinal; const mcls=mp==null?'':mp<0?'vm-neg':mp<15?'vm-warn':'vm-pos';
     html+=`<tr><td class="cl">${vmEsc(r.cliente)} <span style="font-size:10px;color:var(--muted)">· ${vmEsc(r.region)}</span></td>`
+      +`<td>${vmEsc(r.comercial)||'—'}</td>`
       +`<td class="vm-mono">${vmEsc(r.factura)||'—'}</td>`
+      +`<td class="vm-mono">${vmEsc(r.fecha)||'—'}</td>`
       +`<td>${vmEsc(r.producto)}</td>`
       +`<td>${r.cat?`<span class="vm-tag ${vmTagCls(r.cat)}">${vmEsc(r.cat).slice(0,4)}</span>`:''}${r.isRW?' <span class="vm-tag rw">RW</span>':''}</td>`
       +`<td class="r">${vmEsc(r.size)||'—'}</td>`
