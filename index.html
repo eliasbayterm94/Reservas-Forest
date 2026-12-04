@@ -7351,7 +7351,9 @@ function vmRenderRegiones(allRows){
 // ===== Cumplimiento vs Meta =====
 function vmCapMonth(Y){ const n=new Date(), cy=n.getFullYear(), cm=n.getMonth()+1; Y=+Y; return Y<cy?12:(Y>cy?0:cm); }
 function vmActualsByCom(Y){ const map={};
-  vmRows.forEach(r=>{ if(String(r.year)!==String(Y))return; const c=r.comercial; const o=map[c]||(map[c]={m:new Array(13).fill(0)}); if(r.month>=1&&r.month<=12) o.m[r.month]+=r.usd; });
+  vmRows.forEach(r=>{ if(String(r.year)!==String(Y))return; const c=r.comercial;
+    const o=map[c]||(map[c]={m:new Array(13).fill(0), g:new Array(13).fill(0), vc:new Array(13).fill(0)});
+    if(r.month>=1&&r.month<=12){ o.m[r.month]+=r.usd; if(r.marginFinal!=null){ o.g[r.month]+=r.gmcFinal; o.vc[r.month]+=r.usd; } } });
   return map; }
 // meta de un mes para un conjunto de comerciales (homologados); null si ninguno tiene meta ese mes
 function vmMetaMonthFor(coms, month){ let s=0,has=false; coms.forEach(c=>{ const e=vmMeta[c]; if(e&&e.m[month-1]!=null){ s+=e.m[month-1]; has=true; } }); return has?s:null; }
@@ -7377,14 +7379,21 @@ function vmCumpLineSvg(months, byMonth, scopeComs){
 function vmCumpFor(com, Y, actuals){
   const key=normComercial(com); const meta=vmMeta[key]; if(!meta) return null;
   const capM=vmCapMonth(Y); const mesN=vmF.month?+vmF.month:capM;
-  const act=actuals[key]||{m:new Array(13).fill(0)};
+  const act=actuals[key]||{m:new Array(13).fill(0), g:new Array(13).fill(0), vc:new Array(13).fill(0)};
+  const G=act.g||new Array(13).fill(0), VC=act.vc||new Array(13).fill(0);
   const metaMes=(mesN>=1&&mesN<=12)?meta.m[mesN-1]:null;
   const factMes=(mesN>=1&&mesN<=12)?(act.m[mesN]||0):0;
-  let metaYTD=0, factYTD=0, hasY=false;
-  for(let k=1;k<=capM;k++){ const mv=meta.m[k-1]; if(mv!=null){ metaYTD+=mv; hasY=true; } factYTD+=act.m[k]||0; }
+  let metaYTD=0, factYTD=0, hasY=false, gYTD=0, vcYTD=0;
+  for(let k=1;k<=capM;k++){ const mv=meta.m[k-1]; if(mv!=null){ metaYTD+=mv; hasY=true; } factYTD+=act.m[k]||0; gYTD+=G[k]||0; vcYTD+=VC[k]||0; }
+  // margen promedio ponderado del periodo filtrado: si hay filtro de mes, ese mes; si no, YTD
+  const useMonth=!!vmF.month;
+  const gSel=useMonth?((mesN>=1&&mesN<=12)?(G[mesN]||0):0):gYTD;
+  const vcSel=useMonth?((mesN>=1&&mesN<=12)?(VC[mesN]||0):0):vcYTD;
+  const margen=vcSel>0?gSel/vcSel*100:null;
   return { com:key, region:meta.region||'—', mesN,
     metaMes, factMes, pMes:(metaMes!=null&&metaMes>0)?factMes/metaMes*100:null,
-    metaYTD:hasY?metaYTD:null, factYTD, pYTD:(hasY&&metaYTD>0)?factYTD/metaYTD*100:null }; }
+    metaYTD:hasY?metaYTD:null, factYTD, pYTD:(hasY&&metaYTD>0)?factYTD/metaYTD*100:null,
+    margen, gSel, vcSel }; }
 function vmCumpCls(p){ return p==null?'':p>=100?'vm-pos':p>=80?'vm-warn':'vm-neg'; }
 function vmCumpDot(p){ return p==null?'':p>=100?'🟢':p>=80?'🟡':'🔴'; }
 function vmCumpPctHtml(p){ return p==null?'<span style="color:var(--muted)">s/meta</span>':`<b class="${vmCumpCls(p)}">${Math.round(p)}%</b> ${vmCumpDot(p)}`; }
@@ -7397,6 +7406,7 @@ function vmCumpCardHtml(c){
     +'<div class="vm-cumpcards">'
     +`<div class="vm-cc"><div class="k">Mes · ${mesLbl}</div><div class="v">${vmCumpPctHtml(c.pMes)}</div><div class="s">${money(c.factMes)} / ${c.metaMes==null?'—':money(c.metaMes)} ${vmGap(c.factMes,c.metaMes)}</div></div>`
     +`<div class="vm-cc"><div class="k">Año a la fecha</div><div class="v">${vmCumpPctHtml(c.pYTD)}</div><div class="s">${money(c.factYTD)} / ${c.metaYTD==null?'—':money(c.metaYTD)} ${vmGap(c.factYTD,c.metaYTD)}</div></div>`
+    +`<div class="vm-cc"><div class="k">Margen ${vmF.month?mesLbl:'año'}</div><div class="v ${c.margen==null?'':c.margen<0?'vm-neg':c.margen<15?'vm-warn':'vm-pos'}">${c.margen==null?'—':c.margen.toFixed(1)+'%'}</div><div class="s">margen de contribución ponderado</div></div>`
     +'</div></div>'; }
 // Tabla admin: todos los comerciales + resumen por región
 function vmCumpAdminHtml(Y){
@@ -7404,11 +7414,16 @@ function vmCumpAdminHtml(Y){
   const rows=Object.keys(vmMeta).map(c=>vmCumpFor(c,Y,act)).filter(Boolean).sort((a,b)=>(b.metaYTD||0)-(a.metaYTD||0));
   if(!rows.length) return '';
   const mesLbl=VM_MESES[rows[0].mesN]||('mes '+rows[0].mesN);
+  const margLbl = vmF.month ? ('Margen '+mesLbl) : 'Margen año';
+  const mCls=m=>m==null?'':m<0?'vm-neg':m<15?'vm-warn':'vm-pos';
+  const mCell=m=>`<td class="r ${mCls(m)}">${m==null?'—':m.toFixed(1)+'%'}</td>`;
+  const wMarg=(g,vc)=>vc>0?g/vc*100:null;
   // resumen por región
-  const reg={}; rows.forEach(c=>{ const k=c.region||'—'; const o=reg[k]||(reg[k]={region:k,metaMes:0,factMes:0,metaYTD:0,factYTD:0,hasMes:false,hasYTD:false});
-    if(c.metaMes!=null){o.metaMes+=c.metaMes;o.hasMes=true;} o.factMes+=c.factMes; if(c.metaYTD!=null){o.metaYTD+=c.metaYTD;o.hasYTD=true;} o.factYTD+=c.factYTD; });
+  const reg={}; rows.forEach(c=>{ const k=c.region||'—'; const o=reg[k]||(reg[k]={region:k,metaMes:0,factMes:0,metaYTD:0,factYTD:0,hasMes:false,hasYTD:false,g:0,vc:0});
+    if(c.metaMes!=null){o.metaMes+=c.metaMes;o.hasMes=true;} o.factMes+=c.factMes; if(c.metaYTD!=null){o.metaYTD+=c.metaYTD;o.hasYTD=true;} o.factYTD+=c.factYTD; o.g+=c.gSel||0; o.vc+=c.vcSel||0; });
   const totMetaMes=rows.reduce((s,c)=>s+(c.metaMes||0),0), totFactMes=rows.reduce((s,c)=>s+c.factMes,0);
   const totMetaYTD=rows.reduce((s,c)=>s+(c.metaYTD||0),0), totFactYTD=rows.reduce((s,c)=>s+c.factYTD,0);
+  const totG=rows.reduce((s,c)=>s+(c.gSel||0),0), totVC=rows.reduce((s,c)=>s+(c.vcSel||0),0);
   const pct=(f,m)=>m>0?f/m*100:null;
   const cpY=pct(totFactYTD,totMetaYTD), cpM=pct(totFactMes,totMetaMes);
   let h='<div class="vm-panel vm-cump">';
@@ -7417,24 +7432,24 @@ function vmCumpAdminHtml(Y){
     +`<span style="font-weight:700;font-size:13.5px">Año ${vmCumpPctHtml(cpY)}<span style="color:var(--muted)"> · </span>${mesLbl} ${vmCumpPctHtml(cpM)}</span>`
     +`<span style="font-size:11.5px;color:var(--muted);font-weight:600">· click para ${vmCumpOpen?'ocultar':'ver detalle'}</span></h3>`;
   if(!vmCumpOpen) return h+'</div>';
-  h+='<p class="nt" style="margin-top:8px">facturado vs meta (USD) · Mes = '+mesLbl+' · Año = acumulado a la fecha · 🟢≥100% 🟡80-99% 🔴<80%</p>';
+  h+='<p class="nt" style="margin-top:8px">facturado vs meta (USD) · Mes = '+mesLbl+' · Año = acumulado a la fecha · Margen = promedio ponderado del periodo'+(vmF.month?' ('+mesLbl+')':' (año)')+' · 🟢≥100% 🟡80-99% 🔴<80%</p>';
   h+='<div class="vm-scroll"><table class="vm-tbl"><thead><tr><th>Comercial</th><th>Región</th>'
     +`<th class="r">Meta ${mesLbl}</th><th class="r">Fact. ${mesLbl}</th><th class="r">% mes</th>`
-    +'<th class="r">Meta año</th><th class="r">Fact. año</th><th class="r">% año</th></tr></thead><tbody>';
+    +`<th class="r">Meta año</th><th class="r">Fact. año</th><th class="r">% año</th><th class="r">${margLbl}</th></tr></thead><tbody>`;
   rows.forEach(c=>{ h+=`<tr><td class="cl">${vmEsc(c.com)}</td><td style="color:var(--muted)">${vmEsc(c.region)}</td>`
     +`<td class="r">${c.metaMes==null?'—':money(c.metaMes)}</td><td class="r">${money(c.factMes)}</td><td class="r">${vmCumpPctHtml(c.pMes)}</td>`
-    +`<td class="r">${c.metaYTD==null?'—':money(c.metaYTD)}</td><td class="r">${money(c.factYTD)}</td><td class="r">${vmCumpPctHtml(c.pYTD)}</td></tr>`; });
+    +`<td class="r">${c.metaYTD==null?'—':money(c.metaYTD)}</td><td class="r">${money(c.factYTD)}</td><td class="r">${vmCumpPctHtml(c.pYTD)}</td>${mCell(c.margen)}</tr>`; });
   h+=`<tr style="border-top:2px solid var(--border);font-weight:800"><td>TOTAL</td><td></td>`
     +`<td class="r">${money(totMetaMes)}</td><td class="r">${money(totFactMes)}</td><td class="r">${vmCumpPctHtml(pct(totFactMes,totMetaMes))}</td>`
-    +`<td class="r">${money(totMetaYTD)}</td><td class="r">${money(totFactYTD)}</td><td class="r">${vmCumpPctHtml(pct(totFactYTD,totMetaYTD))}</td></tr>`;
+    +`<td class="r">${money(totMetaYTD)}</td><td class="r">${money(totFactYTD)}</td><td class="r">${vmCumpPctHtml(pct(totFactYTD,totMetaYTD))}</td>${mCell(wMarg(totG,totVC))}</tr>`;
   h+='</tbody></table></div>';
   // por región
   h+='<div class="vm-scroll" style="margin-top:12px"><table class="vm-tbl"><thead><tr><th>Región</th>'
     +`<th class="r">Meta ${mesLbl}</th><th class="r">Fact. ${mesLbl}</th><th class="r">% mes</th>`
-    +'<th class="r">Meta año</th><th class="r">Fact. año</th><th class="r">% año</th></tr></thead><tbody>';
+    +`<th class="r">Meta año</th><th class="r">Fact. año</th><th class="r">% año</th><th class="r">${margLbl}</th></tr></thead><tbody>`;
   Object.values(reg).sort((a,b)=>b.metaYTD-a.metaYTD).forEach(o=>{ h+=`<tr><td class="cl">${vmEsc(o.region)}</td>`
     +`<td class="r">${o.hasMes?money(o.metaMes):'—'}</td><td class="r">${money(o.factMes)}</td><td class="r">${vmCumpPctHtml(o.hasMes?pct(o.factMes,o.metaMes):null)}</td>`
-    +`<td class="r">${o.hasYTD?money(o.metaYTD):'—'}</td><td class="r">${money(o.factYTD)}</td><td class="r">${vmCumpPctHtml(o.hasYTD?pct(o.factYTD,o.metaYTD):null)}</td></tr>`; });
+    +`<td class="r">${o.hasYTD?money(o.metaYTD):'—'}</td><td class="r">${money(o.factYTD)}</td><td class="r">${vmCumpPctHtml(o.hasYTD?pct(o.factYTD,o.metaYTD):null)}</td>${mCell(wMarg(o.g,o.vc))}</tr>`; });
   h+='</tbody></table></div></div>';
   return h; }
 // Entrada única: gerencia → tabla; comercial → su card
