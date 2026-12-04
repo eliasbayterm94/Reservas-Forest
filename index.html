@@ -6783,6 +6783,7 @@ const VM_MESES = ['','Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct'
 // Comerciales que cuentan en los totales/resultados pero NO en los análisis (filtro, sub-tabs, cumplimiento, categoría).
 const VM_EXCL_ANALISIS = new Set(['Shady','Mar','Melisa','Melissa']);
 let vmRows = [], vmDeals = [], vmFX = {}, vmMeta = {}, vmLoaded = false, vmLoading = false, vmError = '';
+let vmContractsErr = '';   // si CONTRACTS no cargó, los márgenes de contrato NO se aplican → avisar
 let vmCmpOpen = false;   // comparativo HubSpot desplegado
 let vmCumpOpen = false;  // cumplimiento (admin) desplegado
 let vmRegCumpOpen = false; // cumplimiento por mercado (tab regiones) desplegado
@@ -6808,6 +6809,26 @@ let vmSort = { key:'usd', dir:-1 };
 let vmDrill = 'alert';   // tarjeta admin abierta: sinico | sincosteo | sinmargen | alert
 const vmGviz = (name,gid) => `https://docs.google.com/spreadsheets/d/${VM_SHEET_ID}/gviz/tq?tqx=out:csv&`
   + (gid ? ('gid='+gid) : ('sheet='+encodeURIComponent(name))) + '&_=' + Date.now();
+// gviz en este Sheet A VECES entrega OTRA pestaña (AR_TAB) en vez de la pedida
+// (sobre todo bajo las cargas en paralelo). Eso dejaba CONTRACTS vacío y las ventas
+// COMMUNITY con contrato se quedaban con el margen por costo en vez del de contrato.
+// Trae la pestaña y verifica que el encabezado tenga alguno de los tokens esperados;
+// si no, reintenta con backoff antes de rendirse.
+async function vmFetchCsv(name, gid, mustHave, tries=4){
+  const toks=(Array.isArray(mustHave)?mustHave:[mustHave]).filter(Boolean).map(s=>String(s).toLowerCase());
+  let last='';
+  for(let t=0;t<tries;t++){
+    try{
+      const resp=await fetch(vmGviz(name,gid)); if(!resp.ok) throw new Error('HTTP '+resp.status);
+      const aoa=parseCSV(await resp.text());
+      const ok=!toks.length || aoa.slice(0,8).some(row=>(row||[]).some(c=>{ const v=String(c||'').toLowerCase(); return toks.some(tk=>v.includes(tk)); }));
+      if(ok) return aoa;
+      last='gviz devolvió otra pestaña (encabezado sin '+toks.map(t=>'"'+t+'"').join('/')+')';
+    }catch(e){ last=(e&&e.message)||String(e); }
+    if(t<tries-1) await new Promise(r=>setTimeout(r, 350*(t+1)));
+  }
+  throw new Error(name+': '+last+' tras '+tries+' intentos');
+}
 
 const vmAbbr = n => { n=Math.round(Number(n)||0); const s=n<0?'-':''; n=Math.abs(n); return s+(n>=1e6?'$'+(n/1e6).toFixed(1)+'M':n>=1e3?'$'+Math.round(n/1e3)+'K':'$'+n); };
 function vmPct(s){
@@ -6858,11 +6879,11 @@ function vmLookupCost(ico, iconum){
   return null;
 }
 async function cargarVentasMargenes(){
-  if(vmLoading) return; vmLoading=true; vmError=''; vmDiag=[]; vmCost={}; vmContracts={}; vmClientRep={}; vmFX={}; vmDeals=[]; vmMeta={};
+  if(vmLoading) return; vmLoading=true; vmError=''; vmContractsErr=''; vmDiag=[]; vmCost={}; vmContracts={}; vmClientRep={}; vmFX={}; vmDeals=[]; vmMeta={};
   try{
     // 1) FX (monto nativo → USD). Si falla, respaldo VM_FX_DEFAULT.
     try{
-      const fx=parseCSV(await (await fetch(vmGviz(VM_FX_TAB||'FX',VM_FX_GID))).text());
+      const fx=await vmFetchCsv(VM_FX_TAB||'FX',VM_FX_GID,['month','mes']);
       const hi=vmHeaderIdx(fx,['month','mes']);
       const H=fx[hi].map(h=>String(h||'').trim().toLowerCase());
       const iM=vmCol(H,['month','mes']), iY=vmCol(H,['year','año','ano']);
@@ -6878,7 +6899,7 @@ async function cargarVentasMargenes(){
 
     // 2) BASE COST → costo USD/kg por ICO
     try{
-      const bc=parseCSV(await (await fetch(vmGviz(VM_COST_TAB,VM_COST_GID))).text());
+      const bc=await vmFetchCsv(VM_COST_TAB,VM_COST_GID,['ico']);
       const hi=vmHeaderIdx(bc,['ico']);
       const H=bc[hi].map(h=>String(h||'').trim().toLowerCase());
       const iIco=vmCol(H,['ico']);
@@ -6893,7 +6914,7 @@ async function cargarVentasMargenes(){
 
     // 3) CONTRACTS → margen cerrado por código de contrato
     try{
-      const ct=parseCSV(await (await fetch(vmGviz(VM_CONTRACTS_TAB,VM_CONTRACTS_GID))).text());
+      const ct=await vmFetchCsv(VM_CONTRACTS_TAB,VM_CONTRACTS_GID,['codigo contrato','código contrato','contract padre']);
       const hi=vmHeaderIdx(ct,['codigo contrato','contract padre','código contrato']);
       const H=ct[hi].map(h=>String(h||'').trim().toLowerCase());
       const iPad=vmCol(H,['contract padre','contrato padre']);
@@ -6915,11 +6936,12 @@ async function cargarVentasMargenes(){
         const cli=vmNormCli(row[iCli]), rep=String(row[iRep]||'').trim();
         if(cli && rep && !vmClientRep[cli]) vmClientRep[cli]={ rep, ho:'' };   // respaldo
       }
-    }catch(e){ console.warn('CONTRACTS no disponible', e); }
+      if(!Object.keys(vmContracts).length) vmContractsErr='CONTRACTS cargó vacío (0 contratos).';
+    }catch(e){ vmContractsErr=(e&&e.message)||String(e); console.warn('CONTRACTS no disponible', e); }
 
     // 3b) SALES REP → comercial y región por cliente (fuente autoritativa)
     try{
-      const sr=parseCSV(await (await fetch(vmGviz(VM_REP_TAB,VM_REP_GID))).text());
+      const sr=await vmFetchCsv(VM_REP_TAB,VM_REP_GID,['customer','cliente']);
       const hi=vmHeaderIdx(sr,['customer','cliente']);
       const H=sr[hi].map(h=>String(h||'').trim().toLowerCase());
       const iCli=vmCol(H,['customer','cliente']);
@@ -6959,7 +6981,7 @@ async function cargarVentasMargenes(){
 
     // 3d) METAS → meta mensual por comercial (USD). Celda vacía = mes sin meta (no cuenta).
     try{
-      const mt=parseCSV(await (await fetch(vmGviz(VM_META_TAB,VM_META_GID))).text());
+      const mt=await vmFetchCsv(VM_META_TAB,VM_META_GID,['comercial','mensualidad','enero']);
       const hi=vmHeaderIdx(mt,['comercial','mensualidad','enero']);
       const H=mt[hi].map(h=>String(h||'').trim().toLowerCase());
       const iCom=vmCol(H,['comercial','mensualidad','sales rep','rep']);
@@ -6981,9 +7003,7 @@ async function cargarVentasMargenes(){
     await Promise.all(VM_REGIONS.map(async ({tab,region,gid})=>{
       const dg={tab, region, ok:false, raw:0, taken:0, err:''};
       try{
-        const resp=await fetch(vmGviz(tab,gid));
-        if(!resp.ok) throw new Error('HTTP '+resp.status);
-        const aoa=parseCSV(await resp.text());
+        const aoa=await vmFetchCsv(tab,gid,['item name']);
         dg.raw=aoa.length;
         const hi=vmHeaderIdx(aoa,['item name','customer name']);
         const head=aoa[hi].map(h=>String(h||'').trim().toLowerCase());
@@ -7548,6 +7568,15 @@ function renderVentasMargenes(){
     : ('<option value="">Elige tu comercial…</option>' + comerciales.map(v=>`<option value="${vmEsc(v)}"${String(v)===String(vmF.comercial)?' selected':''}>${vmEsc(v)}</option>`).join(''));
 
   let html='';
+  // Aviso si CONTRACTS no cargó: sin él, las ventas COMMUNITY con contrato se quedan
+  // con el margen por costo (no el de contrato) → datos engañosos. Mejor avisar que ocultar.
+  if(vmContractsErr){
+    html+='<div class="vm-panel" style="border-color:var(--warn);background:rgba(154,123,31,.07);margin-bottom:12px">'
+      +'<b style="color:var(--warn)">⚠️ No cargó la pestaña CONTRACTS</b> — los márgenes de contrato <b>no se están aplicando</b> '
+      +'(las ventas COMMUNITY con contrato muestran el margen por costo, que puede verse negativo o muy bajo). '
+      +'<span style="color:var(--muted)">'+vmEsc(vmContractsErr)+'</span> '
+      +'<button class="btn-sec" style="margin-left:8px" onclick="vmLoaded=false;cargarVentasMargenes()">Reintentar carga</button></div>';
+  }
   // Filtros
   html+='<div class="vm-filters">'
     +`<div class="vm-fi me"><label>Comercial</label><select onchange="vmOnFilter('comercial',this.value)">${comSel}</select></div>`
