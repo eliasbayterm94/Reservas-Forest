@@ -2726,10 +2726,51 @@ function containerStatus(eta){
   return iso > today ? 'On float' : 'Spot';
 }
 
+// Dueño de un cliente de cartera, IDÉNTICO al script de comisiones (ownerOf):
+//  1) AU→Samuel, MENA→Ricardo por la región de la cartera (desambigua nombres repetidos entre regiones)
+//  2) handover-pablo.json manda (nov-2026+ el cohorte "New US Person" = María Isabel)
+//  3) SALES REP (col Comercial + Hand Over) solo si su región concuerda con la de la cartera
+//  4) si nada es confiable → Sales Rep de QuickBooks
+let vmCartRep = {};   // normCli → {rep, ho, region} desde SALES REP (para la vista de cartera)
+function cartRegBucket(s){ s=String(s||'').toUpperCase();
+  if(/\bAU\b|AUSTRAL|OCEAN/.test(s)) return 'AU';
+  if(/MENA|DUBAI|UAE|MIDDLE/.test(s)) return 'MENA';
+  if(/USA|UNITED STATES|AMERICA/.test(s)||s==='US') return 'USA';
+  if(/EU|UK|EUROP|BRIT|ENGLAND/.test(s)) return 'EU';
+  return s; }
+function cartOwner(cliente, rawRep, region){
+  const rb=cartRegBucket(region);
+  if(rb==='AU') return 'Samuel';
+  if(rb==='MENA') return 'Ricardo';
+  const key=vmNormCli(cliente);
+  const n=new Date(); const ym=n.getFullYear()*100+(n.getMonth()+1);
+  const fin=vmHandoverMap[key];
+  if(fin){ if(fin==='Maria Isabel') return ym>=202611?'Maria Isabel':'New US Person'; return normComercial(fin); }
+  const e=vmCartRep[key];
+  const regOK = e && (!rb || !e.region || cartRegBucket(e.region)===rb);
+  if(e && regOK){
+    if(cartRegBucket(e.region)==='USA'){ let com=(ym>=202608&&e.ho)?e.ho:(e.rep||e.ho||'');
+      if(ym>=202611 && /new\s*u\.?\s*s\.?\s*person/i.test(com)) com='Maria Isabel';
+      if(com) return normComercial(com); }
+    else if(e.rep||e.ho) return normComercial(e.rep||e.ho);
+  }
+  return (rawRep && String(rawRep).trim()) ? normComercial(titleCase(rawRep)) : 'Unassigned';
+}
 async function cargarCartera(forzar=false){
   showCartOverlay('loading');
   if(activeTab==='cartera') setLoading(true);
   try{
+    // Mapa del traspaso de Pablo (si no está cargado aún por la vista de Ventas).
+    if(!Object.keys(vmHandoverMap).length){ try{ const hm=await (await fetch('handover-pablo.json?_='+Date.now())).json();
+      for(const [c,o] of Object.entries(hm||{})){ const k=vmNormCli(c); if(k) vmHandoverMap[k]=String(o).trim(); } }catch(e){ console.warn('handover-pablo.json (cartera) no disponible', e); } }
+    // SALES REP (col Comercial + Hand Over + región) para resolver el dueño igual que el script de comisiones.
+    if(!Object.keys(vmCartRep).length){ try{ const sr=await vmFetchCsv(VM_REP_TAB, VM_REP_GID, ['customer','cliente']);
+      const H=sr[0].map(h=>String(h||'').trim().toLowerCase());
+      const ci=cands=>{ for(const k of cands){ const i=H.indexOf(k); if(i>=0)return i;} for(let i=0;i<H.length;i++)if(cands.some(k=>H[i].includes(k)))return i; return -1; };
+      const iCli=ci(['customer','cliente']), iRp=ci(['comercial','sales rep','rep']), iRg=ci(['region','región']), iH=ci(['hand over']);
+      for(let r=1;r<sr.length;r++){ const row=sr[r]||[]; const k=vmNormCli(row[iCli]); if(!k)continue;
+        vmCartRep[k]={ rep:String(iRp>=0?row[iRp]:'').trim(), ho:String(iH>=0?row[iH]:'').trim(), region:String(iRg>=0?row[iRg]:'').trim().toUpperCase() }; }
+    }catch(e){ console.warn('SALES REP (cartera) no disponible', e); } }
     const url = CART_CSV_URL + (forzar ? '&_='+Date.now() : '');
     const resp = await fetch(url);
     if(!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -2755,7 +2796,7 @@ async function cargarCartera(forzar=false){
         region:    String(row[iReg]||'').trim(),
         factura:   String(row[iDoc]||'').trim(),
         cliente:   cliente,
-        comercial: (row[iRep]&&String(row[iRep]).trim()) ? normComercial(titleCase(row[iRep])) : 'Unassigned',
+        comercial: cartOwner(cliente, row[iRep], String(row[iReg]||'')),
         due:       normalizeDate(row[iDue]),
         currency:  String(row[iCur]||'').trim().toUpperCase(),
         total:     cleanNum(row[iTotL]),
