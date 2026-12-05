@@ -7,6 +7,7 @@
 //
 // Uso:  node tools/weekly-report.mjs [YYYY-MM-DD]   (fecha de corte, por defecto hoy)
 
+import { readFileSync } from 'node:fs';
 const SHEET = '19E-_Kj1DjS1q1pTG6MXkvzewRh6oyzIH5cEiyoNCPWg';
 const gviz = (name) => `https://docs.google.com/spreadsheets/d/${SHEET}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(name)}&_=${Date.now()}`;
 const REGIONS = [['USA','USA'],['EU','EU&UK'],['MENA','Dubai'],['AUSTRALIA','Australia']];
@@ -45,6 +46,11 @@ const icoNum = s => { const m=String(s||'').match(/\d{2}-\d{3,}/); return m?m[0]
 function normCli(s){ let t=String(s||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase();
   t=t.replace(/\([^)]*\)/g,''); t=t.replace(/[^A-Z0-9]+/g,'');
   return t.replace(/(LLC|LTD|LIMITED|INC|CORP|CORPORATION|SAS|SRL|GMBH|BV|PTY|PTE|SPZOO|CO)$/,''); }
+// Mapa definitivo del traspaso de Pablo (cliente → dueño final). Fuente de verdad única.
+const HOMAP={};
+try{ const hm=JSON.parse(readFileSync(new URL('../handover-pablo.json', import.meta.url),'utf8'));
+  for(const [cli,own] of Object.entries(hm)){ const k=normCli(cli); if(k) HOMAP[k]=String(own).trim(); }
+}catch(e){ console.error('handover-pablo.json no disponible (uso col L):', e.message); }
 function parseItem(item){ const s=String(item||''); const toks=s.split(':').map(t=>t.trim());
   let ico='', iconum=''; const ms=[...s.matchAll(/(RW[- ]?)?(\d{2}-\d{3,})/gi)];
   if(ms.length){ const m=ms[ms.length-1]; iconum=m[2]; ico=(m[1]?'RW-':'')+m[2]; }
@@ -143,10 +149,16 @@ async function main(){
   function resolveCom(cliente,region,year,month){
     // Regiones de un solo comercial: el rep de la región manda sobre SALES REP (Australia→Samuel, Dubai→Ricardo)
     if(REGION_REP[region]) return norm(REGION_REP[region]);
-    const e=REP[normCli(cliente)]; if(!e) return 'Sin asignar';
-    // Traspasos de Pablo (USA) por fecha: ago-2026 col "Hand Over Pablo"; nov-2026 "New US Person"→María Isabel
+    const key=normCli(cliente); const ym=(+year||0)*100+(+month||0); const fin=HOMAP[key];
+    // Traspaso de Pablo (USA): manda handover-pablo.json. María Isabel fue "New US Person" ago-oct; nov+ ella.
+    if(region==='USA' && fin){
+      if(ym<202608){ const e0=REP[key]; return norm((e0&&e0.rep)||'Pablo'); }
+      if(fin==='Maria Isabel') return norm(ym>=202611?'Maria Isabel':'New US Person');
+      return norm(fin);
+    }
+    const e=REP[key]; if(!e) return 'Sin asignar';
     let com=e.rep||e.ho||'';
-    if(region==='USA'){ const ym=(+year||0)*100+(+month||0);
+    if(region==='USA'){   // fallback: col "Hand Over Pablo" del Sheet
       com=(ym>=202608&&e.ho)?e.ho:(e.rep||e.ho||'');
       if(ym>=202611&&/new\s*u\.?\s*s\.?\s*person/i.test(com)) com='Maria Isabel'; }
     return norm(com||'Sin asignar'); }

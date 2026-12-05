@@ -6714,9 +6714,20 @@ const VM_REGION_REP = { 'Dubai':'Ricardo', 'Australia':'Samuel' };
 //  · Ago-2026+: aplica "Hand Over Pablo" (col L de SALES REP) si tiene valor; si no, queda el comercial base.
 //  · Nov-2026+: el cohorte placeholder "New US Person" pasó a María Isabel (Ocampo).
 // EU/AU/MENA no tienen traspaso (AU/MENA ya los fija VM_REGION_REP antes de llamar aquí).
-function vmHandover(baseRep, ho, region, year, month){
+// Fuente principal: handover-pablo.json (mapa definitivo cliente→dueño final).
+//  · antes de ago-2026: Pablo (comercial base)
+//  · "Maria Isabel" (fue el placeholder "New US Person"): ago-oct → New US Person, nov+ → María Isabel
+//  · distribuidos (Juan David/Santiago/Sebastian/Shady): desde ago-2026 su dueño final
+// Si el cliente no está en el mapa, cae al "Hand Over Pablo" (col L de SALES REP).
+function vmHandover(cliente, baseRep, ho, region, year, month){
   if(region!=='USA') return baseRep || ho || '';
   const ym=(+year||0)*100+(+month||0);
+  const fin=vmHandoverMap[vmNormCli(cliente)];
+  if(fin){
+    if(ym<202608) return baseRep || 'Pablo';
+    if(fin==='Maria Isabel') return ym>=202611 ? 'Maria Isabel' : 'New US Person';
+    return fin;
+  }
   let com=(ym>=202608 && ho) ? ho : (baseRep || ho || '');
   if(ym>=202611 && /new\s*u\.?\s*s\.?\s*person/i.test(com)) com='Maria Isabel';
   return com;
@@ -6731,6 +6742,7 @@ const VM_SERVICES = ['loadout','handling','certificate operation','documents and
   'export service','warehouse'];
 const vmIsService = s => { const t=String(s||'').toLowerCase(); return VM_SERVICES.some(k=>t.includes(k)); };
 let vmCost = {}, vmContracts = {}, vmClientRep = {}, vmDiag = [];
+let vmHandoverMap = {};   // cliente normalizado → dueño final del traspaso de Pablo (handover-pablo.json)
 // ICO numérico (sin prefijo RW): "26-00852". Para unir con BASE COST aunque el prefijo difiera.
 const vmIcoNum = s => { const m=String(s||'').match(/\d{2}-\d{3,}/); return m?m[0]:''; };
 // Normaliza el nombre de cliente para cruzar con SALES REP/CONTRACTS pese a
@@ -6894,7 +6906,11 @@ function vmLookupCost(ico, iconum){
   return null;
 }
 async function cargarVentasMargenes(){
-  if(vmLoading) return; vmLoading=true; vmError=''; vmContractsErr=''; vmDiag=[]; vmCost={}; vmContracts={}; vmClientRep={}; vmFX={}; vmDeals=[]; vmMeta={};
+  if(vmLoading) return; vmLoading=true; vmError=''; vmContractsErr=''; vmDiag=[]; vmCost={}; vmContracts={}; vmClientRep={}; vmHandoverMap={}; vmFX={}; vmDeals=[]; vmMeta={};
+  // Mapa definitivo del traspaso de Pablo (cliente → dueño final). Fuente de verdad única.
+  try{ const hm=await (await fetch('handover-pablo.json?_='+Date.now())).json();
+    for(const [cli,own] of Object.entries(hm||{})){ const k=vmNormCli(cli); if(k) vmHandoverMap[k]=String(own).trim(); }
+  }catch(e){ console.warn('handover-pablo.json no disponible (uso col L de SALES REP)', e); }
   try{
     // 1) FX (monto nativo → USD). Si falla, respaldo VM_FX_DEFAULT.
     try{
@@ -7080,8 +7096,8 @@ async function cargarVentasMargenes(){
           if(VM_REGION_REP[region]){ _com = VM_REGION_REP[region]; }
           else {
             const _rep=vmClientRep[vmNormCli(cliente)];
-            // Traspasos de Pablo (USA) resueltos por fecha: ver vmHandover (ago-2026 col L, nov-2026 New US Person→María Isabel)
-            _com = _rep ? vmHandover(_rep.rep, _rep.ho, region, year, month) : '';
+            // Traspasos de Pablo (USA) por fecha: handover-pablo.json manda; si no, col L de SALES REP
+            _com = vmHandover(cliente, _rep?_rep.rep:'', _rep?_rep.ho:'', region, year, month);
           }
           const comercial = normComercial(_com || 'Sin asignar');   // homologa nombres (Juan David = JUAN DAVID ARANGO…)
           all.push({

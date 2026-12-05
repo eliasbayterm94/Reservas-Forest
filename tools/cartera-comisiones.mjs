@@ -11,6 +11,7 @@
 //   (sin flag = --dry: imprime, no envía) · --test = manda TODO solo a Elias · --send = producción
 
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 
 const SHEET='19E-_Kj1DjS1q1pTG6MXkvzewRh6oyzIH5cEiyoNCPWg';
 const CM_LIMIT=0.08, GREEN=0.05;
@@ -36,9 +37,14 @@ const ALIAS={ 'sebastian':'Sebastian','sebastian carrasquilla':'Sebastian','seba
   'new us person':'New US Person','new u.s. person':'New US Person','newus':'New US Person' };
 const titleCase=s=>String(s||'').toLowerCase().replace(/\b\w/g,m=>m.toUpperCase());
 const norm=c=>{ const s=String(c||'').trim(); if(!s)return 'Unassigned'; return ALIAS[s.toLowerCase()]||titleCase(s); };
-// Normalizador de cliente para cruzar cartera ↔ SALES REP (sin acentos, sin sufijos societarios).
-const normCli=s=>String(s||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase().replace(/[^A-Z0-9]/g,'').replace(/(LLC|LTD|LIMITED|INC|CORP|CORPORATION|SAS|SRL|GMBH|BV|PTY|PTE|SPZOO|CO)$/,'');
+// Normalizador de cliente para cruzar cartera ↔ SALES REP ↔ handover (sin acentos, sin paréntesis, sin sufijos).
+const normCli=s=>String(s||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase().replace(/\([^)]*\)/g,'').replace(/[^A-Z0-9]/g,'').replace(/(LLC|LTD|LIMITED|INC|CORP|CORPORATION|SAS|SRL|GMBH|BV|PTY|PTE|SPZOO|CO)$/,'');
 const REGION_REP={'MENA':'Ricardo','DUBAI':'Ricardo','AU':'Samuel','AUSTRALIA':'Samuel'};
+// Mapa definitivo del traspaso de Pablo (cliente → dueño final). Fuente de verdad única.
+const HOMAP={};
+try{ const hm=JSON.parse(readFileSync(new URL('../handover-pablo.json', import.meta.url),'utf8'));
+  for(const [cli,own] of Object.entries(hm)){ const k=normCli(cli); if(k) HOMAP[k]=String(own).trim(); }
+}catch(e){ console.error('handover-pablo.json no disponible (uso SALES REP col L):', e.message); }
 const cleanNum=v=>Number(String(v==null?'':v).replace(/[^0-9.\-]/g,''))||0;
 const money=n=>{ const s=n<0?'-':''; return s+'$'+Math.round(Math.abs(n)).toLocaleString('en-US'); };
 function parseCSV(t){ const rows=[];let f='',row=[],q=false; for(let i=0;i<t.length;i++){const c=t[i];
@@ -91,7 +97,10 @@ function main(){
   const ymNow=asOf.getFullYear()*100+(asOf.getMonth()+1);
   // Dueño actual del cliente para la cartera/comisiones. Si no cruza en SALES REP, usa el Sales Rep de QuickBooks.
   function ownerOf(cliente, rawRep){
-    const e=REPMAP[normCli(cliente)];
+    const key=normCli(cliente);
+    const fin=HOMAP[key];   // traspaso de Pablo (mapa definitivo) manda
+    if(fin){ if(fin==='Maria Isabel') return norm(ymNow>=202611?'Maria Isabel':'New US Person'); return norm(fin); }
+    const e=REPMAP[key];
     if(!e) return norm(rawRep);
     if(REGION_REP[e.region]) return norm(REGION_REP[e.region]);        // AU→Samuel, MENA→Ricardo
     if(e.region==='USA'){ let com=(ymNow>=202608&&e.ho)?e.ho:(e.rep||e.ho||'');
