@@ -95,18 +95,33 @@ function main(){
       REPMAP[k]={ rep:String(iRep>=0?row[iRep]:'').trim(), ho:String(iHO>=0?row[iHO]:'').trim(), region:String(iReg>=0?row[iReg]:'').trim().toUpperCase() }; }
   }
   const ymNow=asOf.getFullYear()*100+(asOf.getMonth()+1);
-  // Dueño actual del cliente para la cartera/comisiones. Si no cruza en SALES REP, usa el Sales Rep de QuickBooks.
-  function ownerOf(cliente, rawRep){
+  // Bucket de región para desambiguar clientes con el mismo nombre en dos regiones.
+  const regBucket=s=>{ s=String(s||'').toUpperCase();
+    if(/\bAU\b|AUSTRAL|OCEAN/.test(s)) return 'AU';
+    if(/MENA|DUBAI|UAE|MIDDLE/.test(s)) return 'MENA';
+    if(/USA|UNITED STATES|AMERICA/.test(s)||s==='US') return 'USA';
+    if(/EU|UK|EUROP|BRIT|ENGLAND/.test(s)) return 'EU';
+    return s; };
+  // Dueño actual del cliente para la cartera/comisiones.
+  //  1) región AU/MENA → por la REGIÓN DE LA CARTERA (así Almanac AU no se confunde con Almanac USA).
+  //  2) traspaso de Pablo (handover-pablo.json) manda.
+  //  3) SALES REP solo si su región concuerda con la de la cartera (evita colisión de nombres).
+  //  4) si nada es confiable → Sales Rep de QuickBooks.
+  function ownerOf(cliente, rawRep, cartRegion){
+    const rb=regBucket(cartRegion);
+    if(REGION_REP[rb]) return norm(REGION_REP[rb]);                   // AU→Samuel, MENA→Ricardo (por región de la cartera)
     const key=normCli(cliente);
-    const fin=HOMAP[key];   // traspaso de Pablo (mapa definitivo) manda
+    const fin=HOMAP[key];                                             // traspaso de Pablo (mapa definitivo)
     if(fin){ if(fin==='Maria Isabel') return norm(ymNow>=202611?'Maria Isabel':'New US Person'); return norm(fin); }
     const e=REPMAP[key];
-    if(!e) return norm(rawRep);
-    if(REGION_REP[e.region]) return norm(REGION_REP[e.region]);        // AU→Samuel, MENA→Ricardo
-    if(e.region==='USA'){ let com=(ymNow>=202608&&e.ho)?e.ho:(e.rep||e.ho||'');
-      if(ymNow>=202611 && /new\s*u\.?\s*s\.?\s*person/i.test(com)) com='Maria Isabel';
-      return norm(com)!=='Unassigned'?norm(com):norm(rawRep); }
-    return norm(e.rep||e.ho)!=='Unassigned'?norm(e.rep||e.ho):norm(rawRep);   // EU y demás: col Comercial
+    const regOK = e && (!rb || !e.region || regBucket(e.region)===rb);   // misma región → SALES REP es confiable
+    if(e && regOK){
+      if(regBucket(e.region)==='USA'){ let com=(ymNow>=202608&&e.ho)?e.ho:(e.rep||e.ho||'');
+        if(ymNow>=202611 && /new\s*u\.?\s*s\.?\s*person/i.test(com)) com='Maria Isabel';
+        if(norm(com)!=='Unassigned') return norm(com); }
+      else if(norm(e.rep||e.ho)!=='Unassigned') return norm(e.rep||e.ho);
+    }
+    return norm(rawRep);   // sin match confiable → Sales Rep de QuickBooks
   }
 
   const problems=[];
@@ -121,7 +136,7 @@ function main(){
       const balL=iBalL>=0?cleanNum(row[iBalL]):cleanNum(row[iBal]); if(!(balL>0))continue;   // saldo pendiente
       if(esInterco(row[iCus])) continue;                                                       // omite intercompany
       const bal=cleanNum(row[iBal]); cartRows++; totBal+=bal;
-      const days=Math.round(cleanNum(row[iDays])); const rep=ownerOf(row[iCus], row[iRep]); const region=String(row[iReg]||'').trim();
+      const days=Math.round(cleanNum(row[iDays])); const region=String(row[iReg]||'').trim(); const rep=ownerOf(row[iCus], row[iRep], region);
       if(days>0){ const g=VENC[rep]=VENC[rep]||{venc:0,b1:0,b2:0,b3:0,b4:0,regUSA:0};
         g.venc+=bal; if(days<=30)g.b1+=bal; else if(days<=60)g.b2+=bal; else if(days<=90)g.b3+=bal; else g.b4+=bal;
         if(/usa/i.test(region))g.regUSA+=bal;
