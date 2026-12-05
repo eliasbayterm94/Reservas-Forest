@@ -22,7 +22,9 @@ const ALIAS = {
   'juan david arango':'Juan David','juan david':'Juan David','santiago carvajal':'Santiago','santiago':'Santiago',
   'samuel janna':'Samuel','samuel':'Samuel','shady bayter':'Shady','shady':'Shady','ricardo matiz':'Ricardo','ricardo':'Ricardo',
   'isis couto':'Isis','isis':'Isis','andres gutierrez':'Andres','andres':'Andres','diego martinez':'Diego','diego':'Diego',
-  'luis baquero':'Luis','luis':'Luis','luis alberto':'Luis','michal macovic':'Michal','michal':'Michal' };
+  'luis baquero':'Luis','luis':'Luis','luis alberto':'Luis','michal macovic':'Michal','michal':'Michal',
+  'maria isabel':'Maria Isabel','maria isabel ocampo':'Maria Isabel','maria ocampo':'Maria Isabel','maria':'Maria Isabel','maría isabel':'Maria Isabel','maría':'Maria Isabel',
+  'new us person':'New US Person','new u.s. person':'New US Person','newus':'New US Person' };
 
 const norm = c => { const s=String(c||'').trim(); return s ? (ALIAS[s.toLowerCase()]||s) : 'Sin asignar'; };
 const titleCase = s => String(s||'').toLowerCase().replace(/\b\w/g,m=>m.toUpperCase());
@@ -125,7 +127,13 @@ async function main(){
     for(let r=hi+1;r<mt.length;r++){ const row=mt[r]||[]; const com=norm(String(iCom>=0?(row[iCom]||''):'').trim());
       if(!com||com==='Sin asignar')continue;
       const m=iMes.map(ci=>{ if(ci<0)return null; const n=cleanNum(row[ci]); return n>0?n:null; });
-      if(m.every(x=>x==null))continue; META[com]={ m, region:String(iMkt>=0?(row[iMkt]||''):'').trim()||'—' }; } }catch(e){ console.error('METAS',e.message); }
+      if(m.every(x=>x==null))continue; META[com]={ m, region:String(iMkt>=0?(row[iMkt]||''):'').trim()||'—' }; }
+    // "New US Person" (placeholder del traspaso de Pablo) → su meta de nov-dic pasa a María Isabel (nov-2026+)
+    const _nus=META['New US Person'];
+    if(_nus){ const mi=META['Maria Isabel']||(META['Maria Isabel']={m:new Array(12).fill(null),region:_nus.region||'USA'});
+      for(let k=10;k<12;k++){ if(_nus.m[k]!=null){ mi.m[k]=(mi.m[k]||0)+_nus.m[k]; _nus.m[k]=null; } }
+      if(_nus.m.every(x=>x==null)) delete META['New US Person']; }
+  }catch(e){ console.error('METAS',e.message); }
 
   function contractMargin(code,product){ const arr=code?CONTR[String(code).toUpperCase()]:null; if(!arr||!arr.length)return null;
     const wm=arr.filter(c=>c.margin!=null); if(!wm.length)return null; if(wm.length===1)return wm[0].margin;
@@ -135,8 +143,13 @@ async function main(){
   function resolveCom(cliente,region,year,month){
     // Regiones de un solo comercial: el rep de la región manda sobre SALES REP (Australia→Samuel, Dubai→Ricardo)
     if(REGION_REP[region]) return norm(REGION_REP[region]);
-    const e=REP[normCli(cliente)]; const useHO=region==='USA'&&((year>2026)||(year===2026&&month>=8));
-    let com=e?((useHO&&e.ho)?e.ho:(e.rep||e.ho||'')):''; return norm(com||'Sin asignar'); }
+    const e=REP[normCli(cliente)]; if(!e) return 'Sin asignar';
+    // Traspasos de Pablo (USA) por fecha: ago-2026 col "Hand Over Pablo"; nov-2026 "New US Person"→María Isabel
+    let com=e.rep||e.ho||'';
+    if(region==='USA'){ const ym=(+year||0)*100+(+month||0);
+      com=(ym>=202608&&e.ho)?e.ho:(e.rep||e.ho||'');
+      if(ym>=202611&&/new\s*u\.?\s*s\.?\s*person/i.test(com)) com='Maria Isabel'; }
+    return norm(com||'Sin asignar'); }
 
   // Parse region tabs → líneas 2026
   const lines=[];

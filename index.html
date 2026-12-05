@@ -2628,7 +2628,11 @@ const COMERCIAL_ALIAS = {
   'andres gutierrez':'Andres', 'andres':'Andres',
   'diego martinez':'Diego', 'diego':'Diego',
   'luis baquero':'Luis', 'luis':'Luis', 'luis alberto':'Luis',
-  'michal macovic':'Michal', 'michal':'Michal'
+  'michal macovic':'Michal', 'michal':'Michal',
+  // María Isabel Ocampo (tomó USA tras el traspaso de Pablo; "New US Person" pasó a ella en nov-2026)
+  'maria isabel':'Maria Isabel', 'maria isabel ocampo':'Maria Isabel', 'maria ocampo':'Maria Isabel',
+  'maria':'Maria Isabel', 'maría isabel':'Maria Isabel', 'maría':'Maria Isabel',
+  'new us person':'New US Person', 'new u.s. person':'New US Person', 'newus':'New US Person'
 };
 function normComercial(n){
   const s=String(n||'').trim();
@@ -6706,6 +6710,17 @@ const VM_DEALS_TAB = 'Deals', VM_DEALS_GID = '';   // HubSpot Closed Won (compar
 const VM_META_TAB = 'METAS', VM_META_GID = '';     // Metas mensuales por comercial (USD): Mercado | Comercial | Ene..Dic
 // Respaldo por región cuando el cliente no cruza en SALES REP.
 const VM_REGION_REP = { 'Dubai':'Ricardo', 'Australia':'Samuel' };
+// Traspasos de Pablo (USA), resueltos por fecha de la venta:
+//  · Ago-2026+: aplica "Hand Over Pablo" (col L de SALES REP) si tiene valor; si no, queda el comercial base.
+//  · Nov-2026+: el cohorte placeholder "New US Person" pasó a María Isabel (Ocampo).
+// EU/AU/MENA no tienen traspaso (AU/MENA ya los fija VM_REGION_REP antes de llamar aquí).
+function vmHandover(baseRep, ho, region, year, month){
+  if(region!=='USA') return baseRep || ho || '';
+  const ym=(+year||0)*100+(+month||0);
+  let com=(ym>=202608 && ho) ? ho : (baseRep || ho || '');
+  if(ym>=202611 && /new\s*u\.?\s*s\.?\s*person/i.test(com)) com='Maria Isabel';
+  return com;
+}
 const VM_CATS = ['COMMUNITY','INNOVATION','MICROLOT','RESERVE','COMPETITION','RELATIONSHIP'];
 // Servicios facturados (NO café): se excluyen del revenue, margen y detalle.
 // Se puede ir ampliando con lo que vaya apareciendo.
@@ -6996,6 +7011,14 @@ async function cargarVentasMargenes(){
         if(m.every(x=>x==null)) continue;
         vmMeta[com]={ region:String(iMkt>=0?(row[iMkt]||''):'').trim(), m };
       }
+      // "New US Person" fue el placeholder del traspaso de Pablo; desde nov-2026 esa cartera es de María Isabel.
+      // Mueve su meta de nov (m[10]) y dic (m[11]) a María Isabel para que meta y facturado coincidan.
+      const _nus=vmMeta['New US Person'];
+      if(_nus){ const mi=vmMeta['Maria Isabel']||(vmMeta['Maria Isabel']={region:_nus.region||'USA', m:new Array(12).fill(null)});
+        if(mi.region==null||mi.region==='') mi.region=_nus.region||'USA';
+        for(let k=10;k<12;k++){ if(_nus.m[k]!=null){ mi.m[k]=(mi.m[k]||0)+_nus.m[k]; _nus.m[k]=null; } }
+        if(_nus.m.every(x=>x==null)) delete vmMeta['New US Person'];
+      }
     }catch(e){ console.warn('METAS no disponible', e); }
 
     // 4) regiones (crudas de QuickBooks) → calcula todo
@@ -7057,9 +7080,8 @@ async function cargarVentasMargenes(){
           if(VM_REGION_REP[region]){ _com = VM_REGION_REP[region]; }
           else {
             const _rep=vmClientRep[vmNormCli(cliente)];
-            // Desde Ago-2026 y SOLO para USA prima el "Hand Over Pablo" (el traspaso fue de USA).
-            const _useHO = region==='USA' && ((year>2026) || (year===2026 && month>=8));
-            _com = _rep ? ((_useHO && _rep.ho) ? _rep.ho : (_rep.rep || _rep.ho || '')) : '';
+            // Traspasos de Pablo (USA) resueltos por fecha: ver vmHandover (ago-2026 col L, nov-2026 New US Person→María Isabel)
+            _com = _rep ? vmHandover(_rep.rep, _rep.ho, region, year, month) : '';
           }
           const comercial = normComercial(_com || 'Sin asignar');   // homologa nombres (Juan David = JUAN DAVID ARANGO…)
           all.push({

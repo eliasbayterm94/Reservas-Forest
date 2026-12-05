@@ -20,19 +20,25 @@ const gviz = q => `https://docs.google.com/spreadsheets/d/${SHEET}/gviz/tq?tqx=o
 // Slack IDs
 const SLACK = {
   'Santiago':'U063AD98QKG','Diego':'U063ADAB06S','Michal':'U063KFZK56Y','Juan David':'U07SU4R60TS',
-  'Ricardo':'U08L5AH6950','Isis':'U08USLM7PDM','Samuel':'U06QHULCMTK','Sebastian':'U09UFCANBQX','Luis':'U08L5AGF90A' };
+  'Ricardo':'U08L5AH6950','Isis':'U08USLM7PDM','Samuel':'U06QHULCMTK','Sebastian':'U09UFCANBQX','Luis':'U08L5AGF90A',
+  'Maria Isabel':'U0C77PAL5L4' };   // María Isabel Ocampo: tomó USA tras el traspaso de Pablo (comercial completo)
 const ELIAS='U063KF99TV2';
 const MGMT=[['Elias',ELIAS],['Shady','U063VMM4D89'],['Andres','U063KFZM812']];
 const MARIA=['Maria','U0C77PAL5L4'];
-const USA_REPS=['Juan David','Sebastian'];   // comerciales de USA (resumen a María)
+const USA_REPS=['Juan David','Sebastian','Maria Isabel'];   // comerciales de USA (resumen a María)
 
 const ALIAS={ 'sebastian':'Sebastian','sebastian carrasquilla':'Sebastian','sebastián':'Sebastian','sebastián carrasquilla':'Sebastian',
   'juan david arango':'Juan David','juan david':'Juan David','santiago carvajal':'Santiago','santiago':'Santiago',
   'samuel janna':'Samuel','samuel':'Samuel','shady bayter':'Shady','shady':'Shady','ricardo matiz':'Ricardo','ricardo':'Ricardo',
   'isis couto':'Isis','isis':'Isis','andres gutierrez':'Andres','andres':'Andres','diego martinez':'Diego','diego m':'Diego','diego':'Diego',
-  'luis baquero':'Luis','luis alberto baquero':'Luis','luis':'Luis','luis alberto':'Luis','michal macovic':'Michal','michal':'Michal','pablo':'Pablo' };
+  'luis baquero':'Luis','luis alberto baquero':'Luis','luis':'Luis','luis alberto':'Luis','michal macovic':'Michal','michal':'Michal','pablo':'Pablo',
+  'maria isabel':'Maria Isabel','maria isabel ocampo':'Maria Isabel','maria ocampo':'Maria Isabel','maria':'Maria Isabel','maría isabel':'Maria Isabel','maría':'Maria Isabel',
+  'new us person':'New US Person','new u.s. person':'New US Person','newus':'New US Person' };
 const titleCase=s=>String(s||'').toLowerCase().replace(/\b\w/g,m=>m.toUpperCase());
 const norm=c=>{ const s=String(c||'').trim(); if(!s)return 'Unassigned'; return ALIAS[s.toLowerCase()]||titleCase(s); };
+// Normalizador de cliente para cruzar cartera ↔ SALES REP (sin acentos, sin sufijos societarios).
+const normCli=s=>String(s||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase().replace(/[^A-Z0-9]/g,'').replace(/(LLC|LTD|LIMITED|INC|CORP|CORPORATION|SAS|SRL|GMBH|BV|PTY|PTE|SPZOO|CO)$/,'');
+const REGION_REP={'MENA':'Ricardo','DUBAI':'Ricardo','AU':'Samuel','AUSTRALIA':'Samuel'};
 const cleanNum=v=>Number(String(v==null?'':v).replace(/[^0-9.\-]/g,''))||0;
 const money=n=>{ const s=n<0?'-':''; return s+'$'+Math.round(Math.abs(n)).toLocaleString('en-US'); };
 function parseCSV(t){ const rows=[];let f='',row=[],q=false; for(let i=0;i<t.length;i++){const c=t[i];
@@ -67,9 +73,32 @@ function main(){
   const cierre=diasAlCierre(asOf);
 
   // ── Leer data ──
-  let cart, s90, errFatal=null;
+  let cart, s90, srep, errFatal=null;
   try{ cart=fetchCSV('gid=0'); }catch(e){ errFatal='No pude leer la cartera: '+e.message; }
   try{ s90=fetchCSV('sheet='+encodeURIComponent('Sales 90D')); }catch(e){ errFatal=(errFatal?errFatal+' · ':'')+'No pude leer Sales 90D: '+e.message; }
+  try{ srep=fetchCSV('sheet='+encodeURIComponent('SALES REP')); }catch(e){ /* no fatal: si falla, caemos al Sales Rep de QuickBooks */ }
+
+  // ── SALES REP → dueño actual del cliente (misma asignación que el dashboard) ──
+  // col "Comercial" (base) + "Hand Over Pablo" + región. Resuelve traspasos de Pablo:
+  //  ago-2026+ aplica Hand Over; nov-2026+ el cohorte "New US Person" pasó a María Isabel.
+  const REPMAP={};
+  if(srep && srep.length){ const H=srep[0].map(h=>String(h||'').trim().toLowerCase());
+    const c=(cands)=>{ for(const k of cands){ const i=H.indexOf(k); if(i>=0)return i;} for(let i=0;i<H.length;i++)if(cands.some(k=>H[i].includes(k)))return i; return -1; };
+    const iCli=c(['customer','cliente']), iRep=c(['comercial','sales rep','rep']), iReg=c(['region','región']), iHO=c(['hand over']);
+    for(let r=1;r<srep.length;r++){ const row=srep[r]||[]; const k=normCli(row[iCli]); if(!k)continue;
+      REPMAP[k]={ rep:String(iRep>=0?row[iRep]:'').trim(), ho:String(iHO>=0?row[iHO]:'').trim(), region:String(iReg>=0?row[iReg]:'').trim().toUpperCase() }; }
+  }
+  const ymNow=asOf.getFullYear()*100+(asOf.getMonth()+1);
+  // Dueño actual del cliente para la cartera/comisiones. Si no cruza en SALES REP, usa el Sales Rep de QuickBooks.
+  function ownerOf(cliente, rawRep){
+    const e=REPMAP[normCli(cliente)];
+    if(!e) return norm(rawRep);
+    if(REGION_REP[e.region]) return norm(REGION_REP[e.region]);        // AU→Samuel, MENA→Ricardo
+    if(e.region==='USA'){ let com=(ymNow>=202608&&e.ho)?e.ho:(e.rep||e.ho||'');
+      if(ymNow>=202611 && /new\s*u\.?\s*s\.?\s*person/i.test(com)) com='Maria Isabel';
+      return norm(com)!=='Unassigned'?norm(com):norm(rawRep); }
+    return norm(e.rep||e.ho)!=='Unassigned'?norm(e.rep||e.ho):norm(rawRep);   // EU y demás: col Comercial
+  }
 
   const problems=[];
   // ── Parse cartera (igual que el dashboard: Balance local>0, excluye intercompany) ──
@@ -83,7 +112,7 @@ function main(){
       const balL=iBalL>=0?cleanNum(row[iBalL]):cleanNum(row[iBal]); if(!(balL>0))continue;   // saldo pendiente
       if(esInterco(row[iCus])) continue;                                                       // omite intercompany
       const bal=cleanNum(row[iBal]); cartRows++; totBal+=bal;
-      const days=Math.round(cleanNum(row[iDays])); const rep=norm(row[iRep]); const region=String(row[iReg]||'').trim();
+      const days=Math.round(cleanNum(row[iDays])); const rep=ownerOf(row[iCus], row[iRep]); const region=String(row[iReg]||'').trim();
       if(days>0){ const g=VENC[rep]=VENC[rep]||{venc:0,b1:0,b2:0,b3:0,b4:0,regUSA:0};
         g.venc+=bal; if(days<=30)g.b1+=bal; else if(days<=60)g.b2+=bal; else if(days<=90)g.b3+=bal; else g.b4+=bal;
         if(/usa/i.test(region))g.regUSA+=bal;
@@ -95,8 +124,9 @@ function main(){
   if(s90){ const H=s90[0].map(h=>String(h||'').trim().toLowerCase());
     let iRep=H.findIndex(h=>h.includes('rep')||h.includes('comercial')); if(iRep<0)iRep=0;
     let iVen=H.findIndex((h,i)=>i!==iRep && !h.includes('8%')); if(iVen<0)iVen=1;
-    for(let r=1;r<s90.length;r++){ const row=s90[r]||[]; const rep=norm(row[iRep]); const v=cleanNum(row[iVen]);
-      if(rep&&rep!=='Unassigned'&&v>0){ VENTAS[rep]=v; nReps++; totVentas+=v; } }
+    for(let r=1;r<s90.length;r++){ const row=s90[r]||[]; let rep=norm(row[iRep]); const v=cleanNum(row[iVen]);
+      if(rep==='New US Person') rep='Maria Isabel';   // el cohorte placeholder pasó a María Isabel (alinea ventas con cartera)
+      if(rep&&rep!=='Unassigned'&&v>0){ VENTAS[rep]=(VENTAS[rep]||0)+v; nReps++; totVentas+=v; } }
   }
 
   // ── GUARDAS ──
@@ -158,6 +188,10 @@ function main(){
     m+=`\n━━━\n*Total a destrabar (los 🔴): ${money(totDestrabar)}*`;
     if(revisar.length) m+=`\n⚠️ _Revisar (ventas 90d incompletas en Sales 90D → % no confiable, no se les mandó DM): ${revisar.join(', ')}_`;
     if(sinVentas.length) m+=`\n_Sin ventas 90d (omitidos): ${sinVentas.join(', ')}_`;
+    // Cartera vencida que SALES REP asigna a alguien sin comercial activo (handover vacío, Shady, Pablo…) → visible para corregir
+    const SLACKSET=new Set(Object.keys(SLACK));
+    const orphan=Object.entries(VENC).filter(([n,g])=>!SLACKSET.has(n)&&g.venc>0).sort((a,b)=>b[1].venc-a[1].venc);
+    if(orphan.length) m+=`\n⚠️ _Cartera vencida sin comercial activo (revisar asignación en SALES REP): ${orphan.map(([n,g])=>`${n} ${money(g.venc)}`).join(', ')}_`;
     m+=`\n👉 ${DASH} · tab Comisiones`;
     return m;
   }
