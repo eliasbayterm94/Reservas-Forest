@@ -483,10 +483,33 @@ function buildDataFromRaw(consolidadoRows, ventasRows, drilldownRows){
   });
   reservas_vencidas.sort((a,b)=>b.dias_vencida-a.dias_vencida);
 
+  // ---------- Guardia: ventas incompletas (2026-12-07) ----------
+  // "Informe Inventario 22+" junta las ventas de todas las regiones. Si el
+  // activador del caché lo lee mientras se está recargando, llegan solo
+  // algunas (el 7-dic llegó solo USA) y el tablero muestra rotación 0 y "sin
+  // ventas" en el resto. Una región con café en bodega y cero ventas en 12
+  // meses es señal de eso: se lanza error y el caché anterior se conserva.
+  const regionesSinVentas = REGIONS5.filter(rg=>
+    inv.some(r=>r.status==='On Spot' && r.region===rg && r.total_kg>0) &&
+    !(top5_by_region[rg] && top5_by_region[rg]['12'] && top5_by_region[rg]['12'].ALL.total_kg>0));
+  if(regionesSinVentas.length){
+    throw new Error('"Informe Inventario 22+" llegó sin ventas de ' + regionesSinVentas.join(', ') +
+      ' (¿se estaba actualizando?). No se recalculó el tablero; se mantiene el anterior. Intenta de nuevo en unos minutos.');
+  }
+
+  // ---------- rotacion_prom: rotación sobre inventario promedio diario (archivo RotacionPromedio) ----------
+  // Si el archivo no está en el proyecto, el tablero sigue con el cálculo anterior.
+  let rotacion_prom = null;
+  if(typeof buildRotacionPromedio_ === 'function'){
+    try { rotacion_prom = buildRotacionPromedio_(inv, ventasRows, WAREHOUSE_TO_REGION, TODAY); }
+    catch(err){ rotacion_prom = {error: 'No se pudo calcular la rotación promedio: ' + (err && err.message || err), lotes: [], periodos: []}; }
+  }
+
   return {
     meta: {generated_for_date: TODAY.toISOString().slice(0,10), currency_note:'Amounts en USD donde aplica', source:'live-refresh', sales_periods},
     top5_by_region, master_ico_full, warehouse_category_sales, monthly_by_region_category,
     sales_vejez_by_region_category, reservas_vencidas, product_monthly_trend, monthly_vejez_venta,
+    rotacion_prom,
     leadtime_summary: [],
   };
 }
