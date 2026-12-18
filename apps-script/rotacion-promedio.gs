@@ -41,15 +41,19 @@ function rpIso_(d){ return Utilities.formatDate(d, Session.getScriptTimeZone(), 
 // Periodos (Laura, 2026-12-07: para comisiones son 90 días, no trimestre):
 // los 3 últimos meses cerrados, el último mes cerrado y 12 meses móviles. Las
 // claves son las mismas del cálculo anterior (90d, 30d, 12m).
+// 'mes' = mes en curso, del día 1 a hoy (Laura, 2026-12-18: ver cómo va el mes
+// antes de que cierre). Es parcial: sus días son los transcurridos.
 function rpPeriodos_(hoy){
   const fin   = new Date(hoy.getFullYear(), hoy.getMonth(), 0);        // último día del mes pasado
   const ini90 = new Date(hoy.getFullYear(), hoy.getMonth()-3, 1);
   const ini30 = new Date(hoy.getFullYear(), hoy.getMonth()-1, 1);
+  const iniMes = new Date(hoy.getFullYear(), hoy.getMonth(), 1);
   const ini12 = new Date(hoy.getTime() - 364*RP_DIA_MS);
   const MES = ['ene','feb','mar','abr','may','jun','jul','ago','sep','oct','nov','dic'];
   return [
     {key:'90d', label: '90 días ('+MES[ini90.getMonth()]+'–'+MES[fin.getMonth()]+' cerrados)', desde: rpMedianoche_(ini90), hasta: rpMedianoche_(fin)},
     {key:'30d', label: 'Mensual ('+MES[ini30.getMonth()]+' cerrado)', desde: rpMedianoche_(ini30), hasta: rpMedianoche_(fin)},
+    {key:'mes', label: 'Mes en curso ('+MES[hoy.getMonth()]+', 1–'+hoy.getDate()+')', desde: rpMedianoche_(iniMes), hasta: hoy},
     {key:'12m', label: '12 meses móviles', desde: rpMedianoche_(ini12), hasta: hoy},
   ];
 }
