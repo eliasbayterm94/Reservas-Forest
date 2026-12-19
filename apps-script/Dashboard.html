@@ -128,6 +128,16 @@
   .region-card .rline-stack{font-size:11.5px;color:var(--ink-soft);margin-top:8px;}
   .region-card .rline-stack .rlabel{display:block;margin-bottom:2px;}
   .region-card .rline-stack .clickable{display:block;}
+  .region-card .rval{margin:8px 0 2px;padding:6px 8px;background:var(--paper-2);border-left:3px solid var(--ink);}
+  .region-card .rval .rv-row{display:flex;justify-content:space-between;align-items:baseline;gap:6px;font-size:11.5px;color:var(--ink-soft);padding:1px 0;}
+  .region-card .rval .rv-row span:last-child{text-align:right;font-weight:600;color:var(--ink);}
+  .region-card .rval .rv-row i{display:block;font-style:normal;font-weight:500;font-size:10.5px;color:var(--ink-soft);}
+  .region-card .rval .rv-off{opacity:.45;}
+  .region-card .rval .rv-tot{border-top:1px solid var(--paper-line);margin-top:3px;padding-top:4px;}
+  .region-card .rval .rv-tot span:last-child{font-family:'Oswald';font-size:15px;}
+  .region-card .rmoney{display:block;font-size:11px;color:var(--ink);font-weight:600;margin-top:1px;}
+  .region-value-note{font-size:11.5px;color:var(--ink-soft);margin-top:8px;line-height:1.5;}
+  .region-value-note b{color:var(--ink);}
   .agebar{display:flex;height:8px;width:100%;margin-top:10px;overflow:hidden;border:1px solid var(--ink);}
   .agebar span{display:block;height:100%;}
   .agebar-pct span{display:flex;align-items:center;justify-content:center;font-family:'Oswald',sans-serif;font-size:10px;line-height:1;color:#fff;letter-spacing:.03em;text-shadow:0 1px 1px rgba(0,0,0,.4);overflow:hidden;white-space:nowrap;}
@@ -317,14 +327,15 @@
   }
   .filter-actions{margin-left:auto;display:flex;align-items:center;gap:16px;}
   .filter-actions .filter-clear{margin-left:0;align-self:auto;}
-  #exportExcelBtn, #old150Btn{
+  #exportExcelBtn, #old150Btn, #rotLotesBtn{
     display:inline-flex;align-items:center;gap:6px;
     font-family:'IBM Plex Sans';font-size:12px;color:var(--stamp-dark);cursor:pointer;
     background:#fff;border:1px solid var(--paper-line);padding:7px 11px;line-height:1;
   }
-  #exportExcelBtn svg, #old150Btn svg{display:block;}
-  #exportExcelBtn:hover, #old150Btn:hover{background:var(--paper-3);border-color:var(--stamp-dark);}
+  #exportExcelBtn svg, #old150Btn svg, #rotLotesBtn svg{display:block;}
+  #exportExcelBtn:hover, #old150Btn:hover, #rotLotesBtn:hover{background:var(--paper-3);border-color:var(--stamp-dark);}
   #old150Btn{margin-left:auto;align-self:center;}
+  #rotLotesBtn{align-self:center;}
   .active-filters{padding:10px 18px;background:var(--paper-3);border:1px solid var(--paper-line);border-top:none;font-size:12.5px;color:var(--ink-soft);display:none;}
   .active-filters.show{display:block;}
   .active-filters b{color:var(--ink);}
@@ -436,6 +447,7 @@
       <div class="section-desc">Click en una región para filtrar bodegas, categorías y vejez más abajo. Se mantiene visible en los tres módulos.</div>
     </div>
     <div class="region-grid" id="regionGrid"></div>
+    <div class="region-value-note" id="regionValueNote"></div>
   </section>
 
   <div class="module-panel active" id="modulo-1">
@@ -460,7 +472,7 @@
             <th class="num" data-key="pct_reserved">% Reservado</th>
             <th class="num" data-key="sold_per" id="whSoldHead">KG Vendido (12m)</th>
             <th class="num" data-key="rot_per">Rotación (x/año)</th>
-            <th class="num" data-key="dias_per" title="Días de inventario + 2 días por cada ICO libre con más de 150 días">Días Inv.</th>
+            <th class="num" data-key="dias_per" title="Días del periodo × inventario promedio diario ÷ kg vendidos desde bodega, &#43; 2 días por cada ICO libre con más de 150 días (a hoy)">Días Inv.</th>
             <th class="num" data-key="weighted_vejez_days">Vejez Prom. (días)</th>
           </tr>
         </thead>
@@ -801,8 +813,47 @@ const WH_PERIODOS = [
   {key:'30d', label:'Mensual (último mes cerrado)', dias:30, suf:'_30d'},
 ];
 const PENAL_VEJEZ_DIAS = 150, PENAL_DIAS_POR_ICO = 2;
-let whPeriodo = '12m';
+
+// ── Rotación sobre INVENTARIO PROMEDIO DIARIO (rotacion_prom, 2026-12-07) ──
+// El script reconstruye el inventario de cada lote día a día y lo promedia en
+// el periodo. Así la venta y el inventario son del mismo intervalo: un lote que
+// llegó y se vendió dentro del periodo cuenta en los dos lados. Fuera quedan
+// la venta en tránsito (facturada antes de que el lote llegara) y Direct From
+// Colombia. Si el caché aún no trae rotacion_prom, se usa el cálculo anterior.
+function rpDisponible(){ return !!(DATA.rotacion_prom && DATA.rotacion_prom.lotes && DATA.rotacion_prom.lotes.length); }
+function rpPeriodos(){ return rpDisponible() ? DATA.rotacion_prom.periodos : []; }
+function aggRotProm(f, key){
+  const out = {inv:0, venta:0, transito:0, edad_w:0, dias:null, lotes:[]};
+  const per = rpPeriodos().find(p=>p.key===key);
+  if(!per) return out;
+  out.dias = per.dias;
+  if(statusFilter==='on_float') return out;    // en tránsito no hay rotación
+  DATA.rotacion_prom.lotes.forEach(l=>{
+    const x = l.p[key]; if(!x) return;
+    if(f.region && l.region!==f.region) return;
+    if(f.warehouse && l.warehouse!==f.warehouse) return;
+    if(!categoryFilterPass(l.category, f.category)) return;
+    out.inv += x[0]; out.venta += x[1]; out.transito += x[2]; out.edad_w += x[0]*(x[3]||0);
+    out.lotes.push(l);
+  });
+  return out;
+}
+// Días de inventario = días del periodo × inventario promedio ÷ kg vendidos.
+function rpDias(a){ return (a.venta>0 && a.dias) ? a.dias*a.inv/a.venta : null; }
+// Línea bajo los KG vendidos: con inventario promedio la venta es en kg (sin
+// tránsito), así que se muestra lo que quedó fuera en vez de sacos/cajas.
+function soldUnitLine(sacos, cajas, transito){
+  if(!rpDisponible()) return fmtUnitsSplit(sacos, cajas);
+  return transito>0 ? ('sin '+fmt(transito)+' kg en tránsito') : 'desde bodega';
+}
+
+const WH_PERIODOS_PROM = () => rpPeriodos().map(p=>({key:p.key, label:p.label, dias:p.dias, desde:p.desde, hasta:p.hasta}));
+let whPeriodo = '90d';   // comisiones: 90 días (3 meses cerrados)
 function whPeriodoActual(){
+  if(rpDisponible()){
+    const ps = WH_PERIODOS_PROM();
+    return ps.find(p=>p.key===whPeriodo) || ps[0];
+  }
   const p = WH_PERIODOS.find(p=>p.key===whPeriodo) || WH_PERIODOS[0];
   const sp = DATA.meta && DATA.meta.sales_periods && DATA.meta.sales_periods[p.key];
   return sp ? {...p, dias: sp.dias, desde: sp.desde, hasta: sp.hasta} : p;
@@ -839,6 +890,23 @@ function buildStatsRow(baseFields, f){
   const per = whPeriodoActual();
   const sp = per.suf ? aggregateSales(f, per.suf) : sales;
   const diasBase = (inv.kg_spot>0 && sp.kg>0) ? per.dias*inv.kg_spot/sp.kg : null;
+  const row = buildStatsRowBase(baseFields, inv, sales, rotation, per, sp, diasBase);
+  if(!rpDisponible()) return row;
+  // Con inventario promedio: el periodo elegido para la tabla y 12 meses para
+  // las tarjetas, la tabla de categorías y los hallazgos.
+  const rp = aggRotProm(f, per.key), rp12 = aggRotProm(f, '12m');
+  const dB = rpDias(rp), d12 = rpDias(rp12);
+  return Object.assign(row, {
+    sold_per: rp.venta, transito_per: rp.transito,
+    inv_prom_per: rp.inv, vejez_per: rp.inv>0 ? rp.edad_w/rp.inv : null,
+    rot_per: dB ? 365/dB : (rp.inv>0 ? 0 : null),
+    dias_base: dB,
+    dias_per: dB!=null ? dB + inv.old150.size*PENAL_DIAS_POR_ICO : null,
+    sold_kg_12m: rp12.venta, transito_12m: rp12.transito, inv_prom_12m: rp12.inv,
+    rotation_12m: d12 ? 365/d12 : null, dias_inventario: d12,
+  });
+}
+function buildStatsRowBase(baseFields, inv, sales, rotation, per, sp, diasBase){
   return {
     ...baseFields,
     lots: inv.lots, kg_total: inv.kg_total, kg_spot: inv.kg_spot, kg_free: inv.kg_free, kg_reserved: inv.kg_reserved,
@@ -863,6 +931,17 @@ function getWarehouseRows(){
   const pairs = [...new Set(activeMasterIco()
     .filter(m=> !activeRegion || m.region===activeRegion)
     .map(m=>m.region+'|'+m.warehouse))];
+  // Con inventario promedio, también las bodegas que hoy están vacías pero
+  // tuvieron inventario o ventas en el periodo (p. ej. Seattle): si no, su
+  // venta se pierde del total de la tabla aunque sí cuente en las tarjetas.
+  if(rpDisponible() && statusFilter!=='on_float'){
+    const key = whPeriodoActual().key;
+    DATA.rotacion_prom.lotes.forEach(l=>{
+      if(!l.p[key] || (activeRegion && l.region!==activeRegion)) return;
+      const k = l.region+'|'+l.warehouse;
+      if(pairs.indexOf(k)<0) pairs.push(k);
+    });
+  }
   return pairs.map(p=>{
     const [region,warehouse] = p.split('|');
     return buildStatsRow({region,warehouse}, {region, warehouse, category:activeCategory});
@@ -904,7 +983,7 @@ function renderKpis(){
     <div class="kpi"><div class="label">Inventario Total</div><div class="value">${fmtKg(g.kg_total)}</div><div class="unit-line">${fmtUnitsSplit(g.bags_total_sacos,g.bags_total_cajas)}</div><div class="note">${g.lots} lotes activos</div></div>
     <div class="kpi"><div class="label">Reservado</div><div class="value clickable" id="kpiReservado">${fmtKg(g.kg_reserved)}</div><div class="unit-line">${fmtUnitsSplit(g.bags_reserved_sacos,g.bags_reserved_cajas)}</div><div class="note">${fmt(g.pct_reserved,1)}% del inventario · click para ver el detalle</div></div>
     <div class="kpi"><div class="label">Disponible Libre</div><div class="value clickable" id="kpiLibre">${fmtKg(g.kg_free)}</div><div class="unit-line">${fmtUnitsSplit(g.bags_free_sacos,g.bags_free_cajas)}</div><div class="note">Spot sin comprometer · click para ver el detalle</div></div>
-    <div class="kpi"><div class="label">Rotación Global</div><div class="value">${fmt(g.rotation_12m,2)}<small>x/año</small></div><div class="note">≈ ${fmt(g.dias_inventario,0)} días · sobre ${fmtKg(g.kg_spot)} en bodega</div></div>
+    <div class="kpi"><div class="label">Rotación Global</div><div class="value">${fmt(g.rotation_12m,2)}<small>x/año</small></div><div class="note">≈ ${fmt(g.dias_inventario,0)} días · ${rpDisponible()?('12 meses sobre inventario promedio de '+fmtKg(g.inv_prom_12m)):('sobre '+fmtKg(g.kg_spot)+' en bodega')}</div></div>
     <div class="kpi"><div class="label">Vejez Promedio</div><div class="value">${fmt(g.weighted_vejez_days,0)}<small>días</small></div><div class="note">Ponderado por KG en bodega · el café en tránsito no cuenta</div></div>
   `;
   document.getElementById('kpiReservado').addEventListener('click', ()=> openDetail({mode:'reservado'}));
@@ -990,20 +1069,113 @@ function renderAgeBar(dist, totalKg, height, conPct){
   }).join('') + `</div>`;
 }
 
+// ================= VALOR DEL INVENTARIO EN MONEDA =================
+// El precio de cada lote viene en la moneda de su región:
+// USA = USD por libra · MENA = USD/kg · EU = EUR/kg · UK = GBP/kg · AU = AUD/kg.
+// Qué precio toma cada parte del lote:
+//  - Reservado por CONTRATO con precio de contrato: ese precio.
+//  - Todo lo demás (reservas spot, contratos sin precio y el libre): precio spot.
+// Precio spot = el del lote; si el lote no lo trae (pasa con On Float recién
+// creado), el spot ponderado del mismo café en la región; y si tampoco hay, el
+// pallet de la reserva. Lo que no tenga ninguno no se valoriza y se avisa.
+// Las tasas a USD son las mismas de INV_FX en index.html: cambiarlas en los dos.
+const VALOR_MONEDA = {USA:'USD', MENA:'USD', EU:'EUR', UK:'GBP', AU:'AUD'};
+const VALOR_SIMBOLO = {USD:'US$', EUR:'€', GBP:'£', AUD:'A$'};
+const VALOR_FX_USD = {USD:1, EUR:1.14, GBP:1.32, AUD:0.70};
+const VALOR_LB_POR_KG = 2.20462;
+let SPOT_POR_CAFE = null;
+function spotPorCafe(){
+  if(SPOT_POR_CAFE) return SPOT_POR_CAFE;
+  const acc = {};
+  DATA.master_ico_full.forEach(m=>{
+    const p = Number(m.price)||0, kg = Number(m.total_kg)||0;
+    if(!(p>0) || !(kg>0)) return;
+    const k = m.region+'|'+String(m.product||'').trim().toLowerCase();
+    acc[k] = acc[k] || {kg:0, val:0};
+    acc[k].kg += kg; acc[k].val += kg*p;
+  });
+  SPOT_POR_CAFE = {};
+  Object.keys(acc).forEach(k=>{ SPOT_POR_CAFE[k] = acc[k].val/acc[k].kg; });
+  return SPOT_POR_CAFE;
+}
+function precioSpotLote(m){
+  const p = Number(m.price)||0;
+  if(p>0) return {p, src:'lote'};
+  const q = spotPorCafe()[m.region+'|'+String(m.product||'').trim().toLowerCase()] || 0;
+  return {p:q, src: q>0 ? 'cafe' : ''};
+}
+function nuevoValor(){ return {res:0, free:0, total:0, kg_sin_precio:0, kg_spot_cafe:0}; }
+function valorLote(m, v, factor){
+  const spot = precioSpotLote(m);
+  (m.clients||[]).forEach(c=>{
+    const kg = Number(c.kg)||0;
+    let p = 0;
+    if(c.tipo==='CONTRACT' && c.price_src==='Contrato' && Number(c.price)>0) p = Number(c.price);
+    else if(spot.p>0){ p = spot.p; if(spot.src==='cafe') v.kg_spot_cafe += kg; }
+    else p = Number(c.price)||0;
+    if(p>0) v.res += kg*p*factor; else v.kg_sin_precio += kg;
+  });
+  const kgLibre = (Number(m.free_bags)||0)*(Number(m.bag_size)||0);
+  if(spot.p>0){ v.free += kgLibre*spot.p*factor; if(spot.src==='cafe') v.kg_spot_cafe += kgLibre; }
+  else v.kg_sin_precio += kgLibre;
+}
+// Valor de una región: on_spot y on_float siempre (no dependen del filtro de
+// estado) y res/free/total según el filtro activo, como los kg de la tarjeta.
+function regionValue(region){
+  const moneda = VALOR_MONEDA[region] || 'USD';
+  const factor = region==='USA' ? VALOR_LB_POR_KG : 1;
+  const v = Object.assign({region, moneda}, nuevoValor());
+  v.on_spot = nuevoValor(); v.on_float = nuevoValor();
+  const activos = new Set(activeMasterIco());
+  DATA.master_ico_full.filter(m=>m.region===region).forEach(m=>{
+    valorLote(m, m.status==='On Float' ? v.on_float : v.on_spot, factor);
+    if(activos.has(m)) valorLote(m, v, factor);
+  });
+  [v, v.on_spot, v.on_float].forEach(x=>{ x.total = x.res + x.free; x.total_usd = x.total*VALOR_FX_USD[moneda]; });
+  return v;
+}
+function fmtMoneda(n, moneda){ return (VALOR_SIMBOLO[moneda]||moneda)+' '+fmt(n,0); }
+
+function renderValorBox(v){
+  const fila = (lbl, x, incluido, fuerte) => `<div class="rv-row${incluido?'':' rv-off'}${fuerte?' rv-tot':''}"><span>${lbl}</span><span>${fmtMoneda(x.total,v.moneda)}${v.moneda!=='USD'?`<i>≈ ${fmtMoneda(x.total_usd,'USD')}</i>`:''}</span></div>`;
+  const spotOn = statusFilter!=='on_float', floatOn = statusFilter!=='on_spot';
+  const tot = {total: v.on_spot.total+v.on_float.total, total_usd: v.on_spot.total_usd+v.on_float.total_usd};
+  const sin = v.on_spot.kg_sin_precio+v.on_float.kg_sin_precio;
+  return `<div class="rval" title="Contratos a precio de contrato; reservas spot y libre a precio spot${sin>0?' · '+fmtKg(sin)+' sin precio no se valorizan':''}">`
+    + fila('On Spot', v.on_spot, spotOn) + fila('On Float', v.on_float, floatOn) + fila('Total', tot, true, true) + `</div>`;
+}
+
 function renderRegionCards(){
   const el = document.getElementById('regionGrid');
   const rows = REGIONS.map(r=>getRegionStats(r));
-  el.innerHTML = rows.map(r=>`
+  const vals = {};
+  REGIONS.forEach(r=>{ vals[r] = regionValue(r); });
+  el.innerHTML = rows.map(r=>{ const v = vals[r.region]; return `
     <div class="region-card ${activeRegion===r.region?'active':''}" data-region="${r.region}">
       <div class="rname" style="color:${REGION_COLORS[r.region]}">${r.region}</div>
       <div class="rkg">${fmtKg(r.kg_total)}</div>
       <div class="unit-line" style="margin-bottom:6px;">${fmtUnitsSplit(r.bags_total_sacos,r.bags_total_cajas)}</div>
-      <div class="rline-stack"><span class="rlabel">Reservado</span><span class="clickable" data-act="res" data-region="${r.region}"><b>${fmt(r.pct_reserved,1)}%</b> · ${fmtKg(r.kg_reserved)} <span class="unit">(${fmtUnitsSplit(r.bags_reserved_sacos,r.bags_reserved_cajas)})</span></span></div>
-      <div class="rline-stack"><span class="rlabel">Libre</span><span class="clickable" data-act="free" data-region="${r.region}">${fmtKg(r.kg_free)} <span class="unit">(${fmtUnitsSplit(r.bags_free_sacos,r.bags_free_cajas)})</span></span></div>
+      ${renderValorBox(v)}
+      <div class="rline-stack"><span class="rlabel">Reservado</span><span class="clickable" data-act="res" data-region="${r.region}"><b>${fmt(r.pct_reserved,1)}%</b> · ${fmtKg(r.kg_reserved)} <span class="unit">(${fmtUnitsSplit(r.bags_reserved_sacos,r.bags_reserved_cajas)})</span></span><span class="rmoney">${fmtMoneda(v.res,v.moneda)}</span></div>
+      <div class="rline-stack"><span class="rlabel">Libre</span><span class="clickable" data-act="free" data-region="${r.region}">${fmtKg(r.kg_free)} <span class="unit">(${fmtUnitsSplit(r.bags_free_sacos,r.bags_free_cajas)})</span></span><span class="rmoney">${fmtMoneda(v.free,v.moneda)}</span></div>
       <div class="rline"><span>Vejez prom.</span><span>${fmt(r.weighted_vejez_days,0)} días</span></div>
       ${renderAgeBar(r.vejez_dist_kg, r.kg_spot)}
     </div>
-  `).join('');
+  `; }).join('');
+  const note = document.getElementById('regionValueNote');
+  if(note){
+    const usd = (x,mon) => x*VALOR_FX_USD[mon];
+    const sum = fn => REGIONS.reduce((s,r)=>s+fn(vals[r]),0);
+    const tSpot = sum(v=>v.on_spot.total_usd), tFloat = sum(v=>v.on_float.total_usd);
+    const kgSin = sum(v=>v.on_spot.kg_sin_precio+v.on_float.kg_sin_precio);
+    const kgCafe = sum(v=>v.on_spot.kg_spot_cafe+v.on_float.kg_spot_cafe);
+    note.innerHTML = `Valor total ≈ <b>${fmtMoneda(tSpot+tFloat,'USD')}</b>: On Spot <b>${fmtMoneda(tSpot,'USD')}</b> · On Float <b>${fmtMoneda(tFloat,'USD')}</b>`
+      + ` · con el filtro actual, reservado ${fmtMoneda(sum(v=>usd(v.res,v.moneda)),'USD')} y libre ${fmtMoneda(sum(v=>usd(v.free,v.moneda)),'USD')}.<br>`
+      + `Precio: contratos al precio de contrato; reservas spot y libre al precio spot del lote. `
+      + (kgCafe>0 ? `${fmtKg(kgCafe)} de lotes sin precio spot (On Float recién creado) toman el spot promedio del mismo café en la región. ` : '')
+      + `Cada región en su moneda; USA viene por libra y se pasa a kg (×2,20462). Tasas a USD: EUR ${fmt(VALOR_FX_USD.EUR,2)} · GBP ${fmt(VALOR_FX_USD.GBP,2)} · AUD ${fmt(VALOR_FX_USD.AUD,2)}.`
+      + (kgSin>0 ? ` ${fmtKg(kgSin)} sin ningún precio no se valorizan.` : '');
+  }
   el.querySelectorAll('.region-card').forEach(card=>{
     card.addEventListener('click', ()=>{
       const rg = card.dataset.region;
@@ -1069,7 +1241,7 @@ function computeRowsTotal(rows){
   const rotation = t.kg_spot>0 ? t.sold_kg_12m/t.kg_spot : null;
   const per = whPeriodoActual();
   const diasBase = (t.kg_spot>0 && t.sold_per>0) ? per.dias*t.kg_spot/t.sold_per : null;
-  return {
+  const out = {
     sold_per: t.sold_per, bags_sold_per_sacos: t.bags_sold_per_sacos, bags_sold_per_cajas: t.bags_sold_per_cajas,
     rot_per: t.kg_spot>0 ? t.sold_per/t.kg_spot*365/per.dias : null,
     dias_base: diasBase, old150_icos: [...old150],
@@ -1083,6 +1255,20 @@ function computeRowsTotal(rows){
     rotation_12m: rotation, dias_inventario: rotation ? 365/rotation : null,
     weighted_vejez_days: t.kg_spot>0 ? t.vejez_w/t.kg_spot : null,
   };
+  if(!rpDisponible()) return out;
+  // Inventario promedio: el total suma inventarios promedio y ventas, y vuelve a dividir.
+  const s = {inv:0, tr:0, inv12:0, tr12:0, edad:0};
+  rows.forEach(r=>{ s.inv += r.inv_prom_per||0; s.tr += r.transito_per||0; s.inv12 += r.inv_prom_12m||0;
+    s.tr12 += r.transito_12m||0; s.edad += (r.vejez_per||0)*(r.inv_prom_per||0); });
+  const dB = (out.sold_per>0 && per.dias) ? per.dias*s.inv/out.sold_per : null;
+  const d12 = out.sold_kg_12m>0 ? 365*s.inv12/out.sold_kg_12m : null;
+  return Object.assign(out, {
+    inv_prom_per: s.inv, transito_per: s.tr, inv_prom_12m: s.inv12, transito_12m: s.tr12,
+    vejez_per: s.inv>0 ? s.edad/s.inv : null,
+    rot_per: dB ? 365/dB : null, dias_base: dB,
+    dias_per: dB!=null ? dB + old150.size*PENAL_DIAS_POR_ICO : null,
+    rotation_12m: d12 ? 365/d12 : null, dias_inventario: d12,
+  });
 }
 
 // Celda de Días Inv.: total con penalidad, y debajo de dónde sale.
@@ -1097,12 +1283,19 @@ function renderWhPeriodChips(){
   const per = whPeriodoActual();
   const aviso = (per.suf && !hayVentasPorPeriodo())
     ? '<span style="align-self:center;font-size:12.5px;color:var(--stamp)">Las ventas de 90 y 30 días llegan cuando se recalcule el caché (botón Actualizar).</span>' : '';
-  const rango = per.desde ? `<span style="align-self:center;font-size:12.5px;color:var(--ink-soft)">Ventas del ${fechaCorta(per.desde)} al ${fechaCorta(per.hasta)} (${per.dias} días) · inventario y ICOs &gt;150 d a hoy</span>` : '';
-  const btnOld = `<button id="old150Btn" title="Excel con todos los ICOs en bodega con más de ${PENAL_VEJEZ_DIAS} días de vejez">
-    <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M8 1v8m0 0L5 6m3 3l3-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M2 11v3h12v-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>ICOs &gt;${PENAL_VEJEZ_DIAS} días</button>`;
-  el.innerHTML = WH_PERIODOS.map(p=>`<div class="chip ${p.key===whPeriodo?'active':''}" data-per="${p.key}">${p.label}</div>`).join('') + (aviso || rango) + btnOld;
+  const rp = rpDisponible();
+  const ex = rp && DATA.rotacion_prom.excluidas && DATA.rotacion_prom.excluidas[per.key];
+  const rango = !per.desde ? '' : rp
+    ? `<span style="align-self:center;font-size:12.5px;color:var(--ink-soft)" title="Días Inv. = días del periodo × inventario promedio ÷ kg vendidos desde bodega. La penalidad de ICOs &gt;150 d se toma a hoy.">Del ${fechaCorta(per.desde)} al ${fechaCorta(per.hasta)} (${per.dias} días) · rotación sobre inventario promedio diario · fuera: ${fmt(ex?ex.transito_kg:0)} kg en tránsito y ${fmt(ex?ex.dfc_kg:0)} kg Direct From Colombia</span>`
+    : `<span style="align-self:center;font-size:12.5px;color:var(--ink-soft)">Ventas del ${fechaCorta(per.desde)} al ${fechaCorta(per.hasta)} (${per.dias} días) · inventario y ICOs &gt;150 d a hoy</span>`;
+  const icoDl = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M8 1v8m0 0L5 6m3 3l3-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M2 11v3h12v-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+  const btnOld = `<button id="old150Btn" title="Excel con todos los ICOs en bodega con más de ${PENAL_VEJEZ_DIAS} días de vejez">${icoDl}ICOs &gt;${PENAL_VEJEZ_DIAS} días</button>`;
+  const btnLotes = rp ? `<button id="rotLotesBtn" title="Excel con el inventario promedio y la venta de cada lote en el periodo elegido (respeta los filtros)">${icoDl}Rotación por lote</button>` : '';
+  const periodos = rp ? WH_PERIODOS_PROM() : WH_PERIODOS;
+  el.innerHTML = periodos.map(p=>`<div class="chip ${p.key===per.key?'active':''}" data-per="${p.key}">${p.label}</div>`).join('') + (aviso || rango) + btnOld + btnLotes;
   el.querySelectorAll('.chip').forEach(c=>c.addEventListener('click', ()=>{ whPeriodo = c.dataset.per; renderWarehouseTable(); }));
   document.getElementById('old150Btn').addEventListener('click', descargarIcosViejos);
+  if(rp) document.getElementById('rotLotesBtn').addEventListener('click', descargarRotacionPorLote);
   document.getElementById('whSoldHead').textContent = per.desde
     ? `KG Vendido (${fechaCorta(per.desde)}–${fechaCorta(per.hasta)})` : `KG Vendido (${per.key==='12m'?'12m':per.dias+' d'})`;
 }
@@ -1125,10 +1318,10 @@ function renderWarehouseTable(){
       <td class="num"><span class="clickable" data-act="free" data-region="${w.region}" data-wh="${w.warehouse}">${fmt(w.kg_free)}<div class="unit-line">${fmtUnitsSplit(w.bags_free_sacos,w.bags_free_cajas)}</div></span></td>
       <td class="num"><span class="clickable" data-act="res" data-region="${w.region}" data-wh="${w.warehouse}">${fmt(w.kg_reserved)}<div class="unit-line">${fmtUnitsSplit(w.bags_reserved_sacos,w.bags_reserved_cajas)}</div></span></td>
       <td class="num">${fmt(w.pct_reserved,1)}%</td>
-      <td class="num">${fmt(w.sold_per)}<div class="unit-line">${fmtUnitsSplit(w.bags_sold_per_sacos,w.bags_sold_per_cajas)}</div></td>
-      <td class="num">${fmt(w.rot_per,2)}${w.rot_per!=null?`<div class="unit-line">${fmt(w.sold_per)}÷${fmt(w.kg_spot)}</div>`:''}</td>
+      <td class="num">${fmt(w.sold_per)}<div class="unit-line">${soldUnitLine(w.bags_sold_per_sacos,w.bags_sold_per_cajas,w.transito_per)}</div></td>
+      <td class="num">${fmt(w.rot_per,2)}${w.rot_per!=null?`<div class="unit-line">${rpDisponible()?('inv. prom. '+fmt(w.inv_prom_per)):(fmt(w.sold_per)+'÷'+fmt(w.kg_spot))}</div>`:''}</td>
       <td class="num">${diasPerCell(w)}</td>
-      <td class="num">${ageTag(w.weighted_vejez_days)}</td>
+      <td class="num">${ageTag(w.weighted_vejez_days)}${(rpDisponible()&&w.vejez_per!=null)?`<div class="unit-line" title="Vejez promedio del inventario durante el periodo elegido">periodo: ${fmt(w.vejez_per,0)} d</div>`:''}</td>
     </tr>
   `).join('');
   if(rows.length>1){
@@ -1141,8 +1334,8 @@ function renderWarehouseTable(){
         <td class="num"><span class="clickable" data-act="free" data-region="${activeRegion||''}" data-wh="">${fmt(tot.kg_free)}<div class="unit-line">${fmtUnitsSplit(tot.bags_free_sacos,tot.bags_free_cajas)}</div></span></td>
         <td class="num"><span class="clickable" data-act="res" data-region="${activeRegion||''}" data-wh="">${fmt(tot.kg_reserved)}<div class="unit-line">${fmtUnitsSplit(tot.bags_reserved_sacos,tot.bags_reserved_cajas)}</div></span></td>
         <td class="num"><b>${fmt(tot.pct_reserved,1)}%</b></td>
-        <td class="num"><b>${fmt(tot.sold_per)}</b><div class="unit-line">${fmtUnitsSplit(tot.bags_sold_per_sacos,tot.bags_sold_per_cajas)}</div></td>
-        <td class="num"><b>${fmt(tot.rot_per,2)}</b></td>
+        <td class="num"><b>${fmt(tot.sold_per)}</b><div class="unit-line">${soldUnitLine(tot.bags_sold_per_sacos,tot.bags_sold_per_cajas,tot.transito_per)}</div></td>
+        <td class="num"><b>${fmt(tot.rot_per,2)}</b>${(rpDisponible()&&tot.rot_per!=null)?`<div class="unit-line">inv. prom. ${fmt(tot.inv_prom_per)}</div>`:''}</td>
         <td class="num"><b>${fmt(tot.dias_per,0)}</b>${tot.dias_per!=null?`<div class="unit-line">${fmt(tot.dias_base,0)} + ${tot.old150_icos.length} × ${PENAL_DIAS_POR_ICO}</div>`:''}</td>
         <td class="num"><b>${fmt(tot.weighted_vejez_days,0)}</b></td>
       </tr>`;
@@ -1549,7 +1742,7 @@ function renderCategoryTable(){
       <td class="num">${c.lots}</td>
       <td class="num">${fmt(c.kg_total)}<div class="unit-line">${fmtUnitsSplit(c.bags_total_sacos,c.bags_total_cajas)}</div></td>
       <td class="num"><span class="clickable" data-cat="${c.category}">${fmt(c.kg_reserved)}<div class="unit-line">${fmtUnitsSplit(c.bags_reserved_sacos,c.bags_reserved_cajas)}</div></span></td>
-      <td class="num">${fmt(c.sold_kg_12m)}<div class="unit-line">${fmtUnitsSplit(c.bags_sold_sacos,c.bags_sold_cajas)}</div></td>
+      <td class="num">${fmt(c.sold_kg_12m)}<div class="unit-line">${soldUnitLine(c.bags_sold_sacos,c.bags_sold_cajas,c.transito_12m)}</div></td>
       <td class="num">${fmt(c.rotation_12m,2)}</td>
       <td class="num">${fmt(c.dias_inventario)}</td>
       <td class="num">${ageTag(c.weighted_vejez_days)}</td>
@@ -1563,7 +1756,7 @@ function renderCategoryTable(){
         <td class="num"><b>${tot.lots}</b></td>
         <td class="num"><b>${fmt(tot.kg_total)}</b><div class="unit-line">${fmtUnitsSplit(tot.bags_total_sacos,tot.bags_total_cajas)}</div></td>
         <td class="num"><span class="clickable" data-cat="">${fmt(tot.kg_reserved)}<div class="unit-line">${fmtUnitsSplit(tot.bags_reserved_sacos,tot.bags_reserved_cajas)}</div></span></td>
-        <td class="num"><b>${fmt(tot.sold_kg_12m)}</b><div class="unit-line">${fmtUnitsSplit(tot.bags_sold_sacos,tot.bags_sold_cajas)}</div></td>
+        <td class="num"><b>${fmt(tot.sold_kg_12m)}</b><div class="unit-line">${soldUnitLine(tot.bags_sold_sacos,tot.bags_sold_cajas,tot.transito_12m)}</div></td>
         <td class="num"><b>${fmt(tot.rotation_12m,2)}</b></td>
         <td class="num"><b>${fmt(tot.dias_inventario)}</b></td>
         <td class="num"><b>${fmt(tot.weighted_vejez_days,0)}</b></td>
@@ -1880,6 +2073,30 @@ document.getElementById('exportExcelBtn').addEventListener('click', descargarDet
 // Todos los ICOs en bodega (On Spot) con vejez > 150 días, de todas las
 // regiones y sin filtros, del más viejo al más nuevo. "Penalidad" marca los
 // que suman 2 días en Días Inv.: los que todavía tienen café libre.
+// Detalle auditable de la rotación: un renglón por lote con su inventario
+// promedio y su venta en el periodo elegido, con los filtros activos.
+function descargarRotacionPorLote(){
+  const btn = document.getElementById('rotLotesBtn');
+  const antes = btn.innerHTML;
+  const per = whPeriodoActual();
+  const a = aggRotProm({region:activeRegion, warehouse:activeWarehouse, category:activeCategory}, per.key);
+  const r1 = v => Math.round((v||0)*10)/10;
+  const encabezados = ['ICO','Región','Bodega','Producto','Categoría','Estado hoy','Llegada','Fuente de la llegada',
+    'KG hoy','Inventario promedio (kg)','KG vendidos desde bodega','KG vendidos en tránsito (fuera)','Vejez promedio en el periodo (días)','Periodo','Días del periodo'];
+  const filas = a.lotes.map(l=>{ const x = l.p[per.key];
+    return [l.ico, l.region, l.warehouse, l.product||'', l.category||'', l.status, l.llegada||'', l.llegada_fuente||'',
+      r1(l.stock_hoy), r1(x[0]), r1(x[1]), r1(x[2]), x[3]==null?'':r1(x[3]), per.label, per.dias]; })
+    .sort((p,q)=>q[9]-p[9]);
+  const dB = rpDias(a);
+  filas.push([]);
+  filas.push(['TOTAL','','','','','','','', '', r1(a.inv), r1(a.venta), r1(a.transito), a.inv>0?r1(a.edad_w/a.inv):'', per.label, per.dias]);
+  filas.push(['Días de inventario = '+per.dias+' × '+r1(a.inv)+' ÷ '+r1(a.venta)+' = '+(dB==null?'—':r1(dB))+(dB?(' · rotación '+r1(365/dB)+' x/año'):'')]);
+  const fecha = (DATA.meta && DATA.meta.generated_for_date) || new Date().toISOString().slice(0,10);
+  descargarArchivo(xlsxBlob(encabezados, filas, 'Rotacion por lote'), 'Rotacion por lote ' + per.key + ' ' + fecha + '.xlsx');
+  btn.innerHTML = '✓ ' + a.lotes.length + ' lotes';
+  setTimeout(()=>{ btn.innerHTML = antes; }, 2200);
+}
+
 function descargarIcosViejos(){
   const btn = document.getElementById('old150Btn');
   const antes = btn.innerHTML;
@@ -2653,6 +2870,7 @@ async function refreshFromGoogleSheets(){
 
     const newData = buildDataFromRaw(consolidadoRows, ventasRows, drilldownRows);
     DATA = newData;
+    SPOT_POR_CAFE = null;
     rebuildRowCaches();
     CATEGORIES = [...new Set(DATA.master_ico_full.map(m=>m.series))].filter(c=>c && c!=='SERVICE').sort();
     activeRegion = null; activeCategory = new Set();
